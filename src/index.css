@@ -1,0 +1,111 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Manrope", "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", "Manrope", system-ui, -apple-system, sans-serif;
+  --font-serif-editorial: "Cormorant Garamond", Georgia, serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html {
+    background-color: #090b10;
+    color: #d8dce3;
+    font-family: var(--font-sans);
+    overflow-x: clip;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(146, 158, 173, 0.22) #090b10;
+  }
+
+  body {
+    background-color: #090b10;
+    color: #d8dce3;
+    overflow-x: clip;
+    margin: 0;
+  }
+
+  /* Custom focus rings for keyboard accessibility */
+  :focus-visible {
+    outline: 1px solid #c7e76b;
+    outline-offset: 3px;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-sans {
+  font-family: var(--font-sans);
+}
+
+.font-serif-editorial {
+  font-family: var(--font-serif-editorial);
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle dark space edge framing (zero blur, preserves planet brilliance) */
+.aether-vignette {
+  background: radial-gradient(
+    ellipse at 64% 48%,
+    rgba(9, 11, 16, 0) 42%,
+    rgba(9, 11, 16, 0.62) 100%
+  );
+}
+
+/* Scroll indicator breath */
+@keyframes scrollLine {
+  0% {
+    transform: translateY(-100%);
+    opacity: 0;
+  }
+  35% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translateY(100%);
+    opacity: 0;
+  }
+}
+
+.animate-scroll-line {
+  animation: scrollLine 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+/* Cinematic orbital loader rotation (compositor-only transform) */
+@keyframes aetherOrbitSpin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+.animate-aether-orbit {
+  animation: aetherOrbitSpin 2.6s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-scroll-line {
+    animation: none;
+    transform: translateY(0);
+    opacity: 0.7;
+  }
+
+  .animate-aether-orbit {
+    animation: none;
+  }
+}
+
+@media (pointer: fine) {
+  body.custom-cursor-active,
+  body.custom-cursor-active a,
+  body.custom-cursor-active button {
+    cursor: none;
+  }
+}

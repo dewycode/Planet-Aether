@@ -1,0 +1,6 @@
+{
+  "name": "AETHER — Beyond the Horizon",
+  "description": "An interactive 3D scroll-driven expedition across deep space to an unknown world.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
