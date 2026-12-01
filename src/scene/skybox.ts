@@ -3,142 +3,127 @@ import { createDeepSpaceSkyboxMaterial } from './shaders';
 
 export const SKYBOX_IMAGE_URL = '/assets/skybox.jpg';
 
+export interface DeepSpaceSkyboxUpdateParams {
+  cameraPos: THREE.Vector3;
+  scrollProgress: number;
+  skyColor: THREE.Color;
+  horizonGlow: number;
+  atmosphereDensity: number;
+  terrainOpacity: number;
+  sunDir?: THREE.Vector3;
+  sunScatterStrength?: number;
+}
+
 export interface DeepSpaceSkyboxHandle {
   mesh: THREE.Mesh;
   material: THREE.ShaderMaterial;
   isLoaded: () => boolean;
   load: (onSettled: (loaded: boolean) => void) => void;
-  update: (
-    cameraPos: THREE.Vector3,
-    elapsed: number,
-    opacity: number,
-    atmosphereDensity: number,
-    terrainOpacity: number,
-    skyColor: THREE.Color
-  ) => void;
+  update: (params: DeepSpaceSkyboxUpdateParams) => void;
   dispose: () => void;
 }
 
+const _zenithCol = new THREE.Color();
+const _midSkyCol = new THREE.Color();
+const _horizonCol = new THREE.Color();
+const _sunGlowCol = new THREE.Color();
+const _deepSpaceZenith = new THREE.Color(0.0008, 0.0012, 0.0022);
+const _deepSpaceMid = new THREE.Color(0.0015, 0.0022, 0.0040);
+const _atmoSpaceHorizon = new THREE.Color(0.006, 0.018, 0.044);
+const _terrainZenith = new THREE.Color(0.0030, 0.0055, 0.011);
+const _terrainMid = new THREE.Color(0.008, 0.015, 0.026);
+const _dawnZenith = new THREE.Color(0.010, 0.020, 0.042);
+const _dawnMid = new THREE.Color(0.036, 0.046, 0.074);
+const _dawnHorizonWarm = new THREE.Color(0.28, 0.145, 0.064);
+const _ch3SunGlow = new THREE.Color('#C47533');
+const _ch6SunGlow = new THREE.Color('#D9873E');
+
 /**
- * Builds an inverted spherical deep-space backdrop mapped from /assets/skybox.jpg.
- * - Single shared texture upload with mobile maxTextureSize guard (clamped on compact GPUs).
- * - Preserves 3:2 astrophotography aspect ratio without polar pinch or visible seams.
- * - Never injects IBL into scene.environment so planet terminator shadows remain crisp.
+ * Unified procedural deep-space & atmospheric sky dome (optical infinity).
+ * Renders pitch-black/charcoal cosmos in Ch 01-02, deep nocturnal alien sky in Ch 03-05,
+ * and cool-to-amber dawn horizon in Ch 06.
  */
 export function buildDeepSpaceSkybox(
-  maxAnisotropy: number,
-  maxTextureSize: number,
+  _maxAnisotropy: number,
+  _maxTextureSize: number,
   compactDevice: boolean
 ): DeepSpaceSkyboxHandle {
-  const geometry = new THREE.SphereGeometry(240, 64, 48);
+  const segW = compactDevice ? 32 : 48;
+  const segH = compactDevice ? 20 : 32;
+  const geometry = new THREE.SphereGeometry(260, segW, segH);
   const material = createDeepSpaceSkyboxMaterial();
 
   const mesh = new THREE.Mesh(geometry, material);
   mesh.name = 'deep_space_skybox';
   mesh.renderOrder = -100;
   mesh.frustumCulled = false;
-  mesh.visible = false;
+  mesh.visible = true;
 
   let loaded = false;
   let disposed = false;
-  let activeTexture: THREE.Texture | null = null;
   let loadStarted = false;
-
-  const configureTexture = (tex: THREE.Texture) => {
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.wrapS = THREE.MirroredRepeatWrapping;
-    tex.wrapT = THREE.MirroredRepeatWrapping;
-    tex.minFilter = THREE.LinearMipmapLinearFilter;
-    tex.magFilter = THREE.LinearFilter;
-    tex.generateMipmaps = true;
-    tex.anisotropy = Math.min(4, maxAnisotropy);
-    tex.needsUpdate = true;
-  };
 
   const load = (onSettled: (didLoad: boolean) => void) => {
     if (loadStarted) return;
     loadStarted = true;
-
-    const img = new Image();
-    img.decoding = 'async';
-    img.crossOrigin = 'anonymous';
-
-    img.onload = () => {
+    queueMicrotask(() => {
       if (disposed) return;
-
-      // Guard mobile / low-VRAM GPUs against exceeding MAX_TEXTURE_SIZE (or bloated 6K textures)
-      const cap = compactDevice
-        ? Math.min(2048, maxTextureSize || 2048)
-        : Math.min(4096, maxTextureSize || 4096);
-
-      let tex: THREE.Texture;
-      if ((img.naturalWidth > cap || img.naturalHeight > cap) && typeof document !== 'undefined') {
-        const scale = cap / Math.max(img.naturalWidth, img.naturalHeight);
-        const w = Math.max(1, Math.round(img.naturalWidth * scale));
-        const h = Math.max(1, Math.round(img.naturalHeight * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(img, 0, 0, w, h);
-          tex = new THREE.CanvasTexture(canvas);
-        } else {
-          tex = new THREE.Texture(img);
-        }
-      } else {
-        tex = new THREE.Texture(img);
-      }
-
-      configureTexture(tex);
-      activeTexture = tex;
-      material.uniforms.uMap.value = tex;
       loaded = true;
       onSettled(true);
-    };
-
-    img.onerror = () => {
-      if (disposed) return;
-      loaded = false;
-      onSettled(false);
-    };
-
-    img.src = SKYBOX_IMAGE_URL;
+    });
   };
 
-  const update = (
-    cameraPos: THREE.Vector3,
-    elapsed: number,
-    opacity: number,
-    atmosphereDensity: number,
-    terrainOpacity: number,
-    skyColor: THREE.Color
-  ) => {
-    const visible = loaded && opacity > 0.005;
-    mesh.visible = visible;
-    if (!visible) return;
-
-    // Follow camera position so skybox behaves as optical infinity
+  const update = ({
+    cameraPos,
+    scrollProgress,
+    skyColor,
+    horizonGlow,
+    atmosphereDensity,
+    terrainOpacity,
+    sunDir,
+    sunScatterStrength = 0,
+  }: DeepSpaceSkyboxUpdateParams) => {
+    mesh.visible = true;
     mesh.position.copy(cameraPos);
 
-    // Ch 01 deep-space crispness -> Ch 02 atmospheric veil softness -> Ch 03 crisp alien night sky
-    const ch3Boost = terrainOpacity * (1 - atmosphereDensity);
-    material.uniforms.uOpacity.value = opacity;
-    material.uniforms.uExposure.value =
-      1.04 - atmosphereDensity * 0.42 + ch3Boost * 0.14;
-    material.uniforms.uAtmoWash.value = atmosphereDensity * 0.72;
-    material.uniforms.uSkyColor.value.copy(skyColor);
-    material.uniforms.uDriftAngle.value = elapsed * 0.0018;
+    const p = THREE.MathUtils.clamp(scrollProgress, 0, 1);
+    const dawnT = THREE.MathUtils.smoothstep(p, 0.80, 0.96);
+
+    // 1. Zenith: pitch-black/charcoal in Ch 01-02 -> midnight navy in Ch 03-05 -> cool slate-indigo in Ch 06
+    _zenithCol.copy(_deepSpaceZenith).lerp(_terrainZenith, terrainOpacity);
+    _zenithCol.lerp(_dawnZenith, dawnT);
+
+    // 2. Mid-sky band: deep charcoal -> dark alien slate -> muted twilight indigo
+    _midSkyCol.copy(_deepSpaceMid).lerp(_terrainMid, terrainOpacity);
+    _midSkyCol.lerp(_dawnMid, dawnT);
+
+    // 3. Horizon band: stays dark charcoal-navy in Ch 01-02, matches scene.fog in Ch 03-06
+    _horizonCol.copy(_deepSpaceMid).lerp(_atmoSpaceHorizon, horizonGlow * 0.35 + atmosphereDensity * 0.45);
+    _horizonCol.lerp(skyColor, terrainOpacity);
+    if (dawnT > 0.001) {
+      _horizonCol.lerp(_dawnHorizonWarm, dawnT * 0.56);
+    }
+
+    _sunGlowCol.copy(_ch3SunGlow).lerp(_ch6SunGlow, dawnT);
+
+    material.uniforms.uZenithColor.value.copy(_zenithCol);
+    material.uniforms.uMidSkyColor.value.copy(_midSkyCol);
+    material.uniforms.uHorizonColor.value.copy(_horizonCol);
+    material.uniforms.uSunGlowColor.value.copy(_sunGlowCol);
+    material.uniforms.uSunGlowStrength.value = sunScatterStrength;
+    material.uniforms.uHorizonBandHeight.value =
+      0.18 + atmosphereDensity * 0.10 + terrainOpacity * 0.12 + dawnT * 0.18;
+    material.uniforms.uOpacity.value = 1.0;
+
+    if (sunDir) {
+      material.uniforms.uSunDir.value.copy(sunDir).normalize();
+    }
   };
 
   const dispose = () => {
     disposed = true;
     geometry.dispose();
     material.dispose();
-    if (activeTexture) {
-      activeTexture.dispose();
-      activeTexture = null;
-    }
   };
 
   return {

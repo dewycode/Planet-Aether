@@ -80,22 +80,28 @@ test('computeArtifactEnergy amplifies energy and spin when activated', () => {
   assert.ok(active.amberEmissive > dormant.amberEmissive);
 });
 
-test('Chapter 02 spacecraft appears exclusively during Descent and moves forward', () => {
+test('Chapter 02 spacecraft executes Descent and returns on muted Ch 05 exploration recon pass', () => {
   const origin = evaluateCameraRig(0.0, null, 1.6);
   const descentEarly = evaluateCameraRig(0.17, null, 1.6);
   const descentMid = evaluateCameraRig(0.22, null, 1.6);
   const descentLate = evaluateCameraRig(0.29, null, 1.6);
   const unknown = evaluateCameraRig(0.42, null, 1.6);
   const signal = evaluateCameraRig(0.60, null, 1.6);
+  const explorePlanet = evaluateCameraRig(0.77, 'planet', 1.6);
+  const exploreArtifact = evaluateCameraRig(0.77, 'artifact', 1.6);
   const horizon = evaluateCameraRig(1.0, null, 1.6);
 
   assert.equal(origin.spacecraftOpacity, 0);
   assert.ok(descentMid.spacecraftOpacity > 0.9);
-  assert.ok(descentMid.cloudVeilOpacity > 0.5);
-  assert.ok(descentMid.environmentIntensity > 0.3);
+  assert.ok(descentMid.cloudVeilOpacity > 0.4);
+  assert.ok(evaluateCameraRig(0.26, null, 1.6).cloudVeilOpacity > 0.55);
+  assert.ok(descentMid.environmentIntensity >= 0.25 && descentMid.environmentIntensity <= 0.40);
+  assert.ok(unknown.environmentIntensity <= 0.42);
   assert.ok(descentLate.spacecraftPos.z < descentEarly.spacecraftPos.z);
   assert.equal(unknown.spacecraftOpacity, 0);
   assert.equal(signal.spacecraftOpacity, 0);
+  assert.ok(explorePlanet.spacecraftOpacity > 0.9);
+  assert.equal(exploreArtifact.spacecraftOpacity, 0);
   assert.equal(horizon.spacecraftOpacity, 0);
 });
 
@@ -118,7 +124,9 @@ test('Chapter 03 asteroids and sun.glb appear cleanly in Unknown while planet fa
   assert.equal(unknown.planetOpacity, 0);
   assert.ok(unknown.terrainOpacity > 0.8);
   assert.equal(unknown.artifactOpacity, 0);
-  assert.ok(unknown.skySunPos.y > 25 && unknown.skySunPos.z < -120);
+  assert.ok(unknown.skySunPos.y >= 12 && unknown.skySunPos.y <= 24 && unknown.skySunPos.z < -140);
+  assert.ok(unknown.skySunScale < 0.65);
+  assert.ok(unknown.keyLightPos.z < -30);
   assert.equal(signal.asteroidsOpacity, 0);
   assert.equal(signal.skySunOpacity, 0);
   assert.equal(signal.planetOpacity, 0);
@@ -126,6 +134,7 @@ test('Chapter 03 asteroids and sun.glb appear cleanly in Unknown while planet fa
   assert.equal(horizon.asteroidsOpacity, 0);
   assert.equal(horizon.skySunOpacity, 0);
   assert.equal(horizon.planetOpacity, 0);
+  assert.ok(horizon.horizonSunPos.z < -140 && horizon.keyLightPos.z < -30);
 });
 
 test('Chapter 01 orbital asteroid belt spans full 360deg circumference with 80-110 instances and 70/20/10 layering', () => {

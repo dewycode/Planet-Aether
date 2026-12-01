@@ -158,6 +158,7 @@ export interface CameraRigState {
   artifactOpacity: number;
   sunElevation: number;
   sunIntensity: number;
+  horizonSunPos: Vec3Tuple;
   fogDensity: number;
   fogColor: [number, number, number];
   skyColor: [number, number, number];
@@ -165,6 +166,7 @@ export interface CameraRigState {
   keyLightIntensity: number;
   keyLightColor: [number, number, number];
   keyLightPos: Vec3Tuple;
+  keyLightTarget: Vec3Tuple;
   rimLightIntensity: number;
   rimLightColor: [number, number, number];
   rimLightPos: Vec3Tuple;
@@ -172,6 +174,8 @@ export interface CameraRigState {
   skyboxOpacity: number;
   horizonGlow: number;
   skySunCoronaBoost: number;
+  skyScatterDir: Vec3Tuple;
+  skyScatterStrength: number;
 }
 
 export function clamp01(value: number): number {
@@ -294,47 +298,85 @@ export function getChapterAtProgress(progress: number): {
   return { chapter: last, localProgress: 1 };
 }
 
+// Smooth deterministic 2D value noise & ridged multifractal helpers (non-periodic)
+function hash2(ix: number, iz: number): number {
+  const n = Math.sin(ix * 127.1 + iz * 311.7) * 43758.5453123;
+  return n - Math.floor(n);
+}
+
+function noise2D(x: number, z: number): number {
+  const ix = Math.floor(x);
+  const iz = Math.floor(z);
+  const fx = x - ix;
+  const fz = z - iz;
+  const ux = fx * fx * (3 - 2 * fx);
+  const uz = fz * fz * (3 - 2 * fz);
+  const a = hash2(ix, iz);
+  const b = hash2(ix + 1, iz);
+  const c = hash2(ix, iz + 1);
+  const d = hash2(ix + 1, iz + 1);
+  return a + (b - a) * ux + (c - a) * uz + (a - b - c + d) * ux * uz;
+}
+
+function ridgedOctave(x: number, z: number, cosA: number, sinA: number, freq: number): number {
+  const rx = (x * cosA - z * sinA) * freq;
+  const rz = (x * sinA + z * cosA) * freq;
+  const n = noise2D(rx, rz);
+  const r = 1 - Math.abs(n * 2 - 1);
+  return r * r;
+}
+
 /**
- * Deterministic alien terrain elevation function.
- * Creates an amphitheater of monumental ridges surrounding a flat obsidian basin
- * around (0, -18) where the ancient artifact rests flush on its dais.
+ * Deterministic alien geological terrain elevation function.
+ * Combines domain-warped rotated ridged multifractals, stepped basalt plateaus,
+ * carved canyon valley shoulders, and an off-center distant mountain pass where
+ * the Ch 03 sun and Ch 06 sunrise emerge naturally behind the horizon.
+ * Preserves a flat obsidian basin around (0, -18) for the artifact plinth.
  */
 export function groundHeightAt(x: number, z: number): number {
   const dx = x;
   const dz = z + 18;
   const distFromBasin = Math.sqrt(dx * dx + dz * dz);
 
-  // Smooth flat plateau around the artifact plinth (radius ~10m)
-  const basinMask = smoothstep(7.5, 22.0, distFromBasin);
+  // Smooth flat basalt plateau around the artifact plinth (radius ~8.5m)
+  const basinMask = smoothstep(8.0, 23.0, distFromBasin);
 
-  // Sharp ridged-multifractal noise for craggy basalt peaks instead of smooth domes
-  const r1 =
-    1 - Math.abs(Math.sin(x * 0.048 + 0.55) * Math.cos(z * 0.042 - 0.25));
-  const ridge1 = Math.pow(r1, 1.8);
-  const r2 = 1 - Math.abs(Math.sin(x * 0.095 - z * 0.072 + 1.3));
-  const ridge2 = Math.pow(r2, 1.6);
-  const crag =
-    Math.sin(x * 0.18 + z * 0.13) * 0.65 +
-    Math.cos(z * 0.23 - x * 0.16) * 0.45;
+  // Subtle tectonic domain warp breaks up grid & radial symmetry
+  const wx = x + (noise2D(x * 0.018 + 3.1, z * 0.018 - 1.7) - 0.5) * 16.0;
+  const wz = z + (noise2D(x * 0.018 - 5.4, z * 0.018 + 2.9) - 0.5) * 16.0;
 
-  // Dramatic rear horizon mountain range peaking around z = -66, then dropping behind (-72 -> -104)
-  // so distant celestial objects (asteroids & sky planet) sit cleanly behind the mountain silhouette.
-  const rearRise = smoothstep(-26, -64, z);
-  const rearFall = 1 - 0.72 * smoothstep(-72, -104, z);
-  const rearEnvelope = rearRise * rearFall;
+  // 4 rotated non-periodic ridged geological octaves (no repeating triangular sine peaks)
+  const o1 = ridgedOctave(wx + 11.3, wz - 4.2, 0.9205, 0.3907, 0.021); // 23 deg broad massifs
+  const o2 = ridgedOctave(wx - 7.8, wz + 19.1, 0.3907, 0.9205, 0.044); // 67 deg broken spurs
+  const o3 = ridgedOctave(wx + 23.4, wz + 8.7, -0.4848, 0.8746, 0.092); // 119 deg crags
+  const o4 = noise2D(wx * 0.19 - 2.3, wz * 0.19 + 6.1) - 0.5; // surface erosion undulation
 
-  // Keep a natural central mountain pass slightly lower for the distant planet & rising sun
-  const passDip = 0.72 + 0.28 * smoothstep(6, 28, Math.abs(x));
-  const rearWall =
-    rearEnvelope * passDip * (11.2 + 7.4 * ridge1 + 3.8 * ridge2);
+  // Subtle eroded basalt benching / terrace steps
+  const strata = o1 * 0.58 + o2 * 0.28 + o3 * 0.14;
+  const terraced = strata - 0.06 * Math.sin(strata * 12.5);
 
-  // Lateral valley ridges flanking left and right
-  const canyonWalls = smoothstep(13, 56, Math.abs(x)) * (5.2 + 5.8 * ridge1);
+  // Layer 1 (foreground): gentle uneven ledges flanking left/right edges while keeping center sightline clear
+  const fgFlank = smoothstep(9.0, 44.0, Math.abs(x)) * smoothstep(14.0, -28.0, z);
+  const fgFormations = fgFlank * (2.6 + o2 * 3.4 + o3 * 1.4);
 
-  const rawHeight =
-    basinMask * (ridge1 * 3.8 + ridge2 * 1.9 + crag * 0.55) +
-    rearWall +
-    canyonWalls;
+  // Layer 2 (midground canyon shoulders & spires): asymmetric crags at z = -28..-84
+  const midEnvelope = smoothstep(-24, -56, z) * (1 - 0.58 * smoothstep(-74, -122, z));
+  // Natural carved saddle/valley pass slightly right of center (x ~ 16..28) for sun emergence
+  const saddleDist = Math.abs(x - 19.5);
+  const passCarve = 0.44 + 0.56 * smoothstep(6.0, 34.0, saddleDist);
+  const leftBastionBoost = smoothstep(-6.0, -34.0, x) * 4.8;
+  const rightBastionBoost = smoothstep(32.0, 62.0, x) * 4.2;
+  const midMountains =
+    midEnvelope *
+    (passCarve * (7.2 + terraced * 12.6) + leftBastionBoost * o1 + rightBastionBoost * o2);
+
+  // Layer 3 (far background mountain range): receding jagged silhouettes at z = -88..-180
+  const farEnvelope = smoothstep(-76, -112, z) * (1 - 0.45 * smoothstep(-142, -190, z));
+  const farPass = 0.48 + 0.52 * smoothstep(7.0, 36.0, Math.abs(x - 18.0));
+  const farRange = farEnvelope * farPass * (10.5 + terraced * 14.5 + o1 * 4.2);
+
+  const localDetail = basinMask * (terraced * 3.6 + o4 * 0.85);
+  const rawHeight = localDetail + fgFormations + midMountains + farRange;
 
   return -2.2 + rawHeight;
 }
@@ -348,63 +390,61 @@ export const ARTIFACT_ANCHOR: Vec3Tuple = {
 const DESKTOP_APPROACH_WAYPOINTS: readonly TrajectoryWaypoint[] = [
   // 0% Ch 01 Origin: Distant planet framed right of editorial copy
   { p: 0.0, cameraPos: { x: -2.25, y: 0.15, z: 14.5 }, lookAt: { x: 0.85, y: 0.0, z: 0.0 }, fov: 40 },
-  // ~25% Initial Approach: Camera moves smoothly inward, planet scales naturally
+  // ~25% Initial Approach
   { p: 0.055, cameraPos: { x: 0.15, y: 1.45, z: 9.8 }, lookAt: { x: 2.15, y: 0.65, z: 0.0 }, fov: 42 },
-  // ~50% Orbital Approach: Sweeping inward over the upper hemisphere toward curved limb
+  // ~50% Orbital Approach
   { p: 0.11, cameraPos: { x: 1.65, y: 3.25, z: 5.45 }, lookAt: { x: 3.15, y: 1.85, z: -1.2 }, fov: 45 },
-  // ~75% Horizon Reveal: Skimming upper rim, horizon curves across lower frame, sun emerges
-  { p: 0.165, cameraPos: { x: 2.25, y: 4.75, z: 2.75 }, lookAt: { x: 3.85, y: 2.85, z: -3.5 }, fov: 47 },
-  // 100% Ch 02 Final Composition: Wide curved blue horizon + distant sun + entering spacecraft
-  { p: 0.22, cameraPos: { x: 2.35, y: 4.9, z: 2.25 }, lookAt: { x: 4.05, y: 2.55, z: -4.3 }, fov: 48 },
-  // Subtle forward glide across Ch 02 viewing window before diving into Ch 03
-  { p: 0.27, cameraPos: { x: 2.55, y: 4.82, z: 1.85 }, lookAt: { x: 4.15, y: 2.35, z: -5.2 }, fov: 48.5 },
+  // ~75% Horizon Reveal
+  { p: 0.165, cameraPos: { x: 2.25, y: 4.75, z: 2.85 }, lookAt: { x: 4.05, y: 2.95, z: -3.6 }, fov: 47 },
+  // 100% Ch 02 Final Composition: Shadowed horizon + sapphire rim + ship above + backlit sun
+  { p: 0.22, cameraPos: { x: 2.35, y: 4.85, z: 2.35 }, lookAt: { x: 4.25, y: 2.85, z: -4.2 }, fov: 48 },
+  // Smooth exit glide toward Ch 03 atmospheric descent
+  { p: 0.27, cameraPos: { x: 2.55, y: 4.78, z: 1.95 }, lookAt: { x: 4.35, y: 2.65, z: -5.0 }, fov: 48.5 },
 ];
 
 const PORTRAIT_APPROACH_WAYPOINTS: readonly TrajectoryWaypoint[] = [
   { p: 0.0, cameraPos: { x: 0.0, y: 0.05, z: 24.4 }, lookAt: { x: 0.0, y: -2.65, z: 0.0 }, fov: 40 },
   { p: 0.055, cameraPos: { x: 0.0, y: 1.1, z: 14.8 }, lookAt: { x: 0.0, y: -0.4, z: 0.0 }, fov: 44 },
   { p: 0.11, cameraPos: { x: -0.3, y: 3.05, z: 7.6 }, lookAt: { x: 0.15, y: 1.25, z: -1.2 }, fov: 49 },
-  { p: 0.165, cameraPos: { x: -0.5, y: 4.35, z: 3.45 }, lookAt: { x: 0.3, y: 2.25, z: -3.5 }, fov: 53 },
-  { p: 0.22, cameraPos: { x: -0.55, y: 4.45, z: 2.55 }, lookAt: { x: 0.35, y: 2.15, z: -4.3 }, fov: 55 },
-  { p: 0.27, cameraPos: { x: -0.5, y: 4.4, z: 2.1 }, lookAt: { x: 0.4, y: 2.0, z: -5.1 }, fov: 55.5 },
+  { p: 0.165, cameraPos: { x: -0.45, y: 4.3, z: 3.45 }, lookAt: { x: 0.26, y: 2.55, z: -3.5 }, fov: 53 },
+  { p: 0.22, cameraPos: { x: -0.45, y: 4.35, z: 2.65 }, lookAt: { x: 0.28, y: 2.45, z: -4.2 }, fov: 54 },
+  { p: 0.27, cameraPos: { x: -0.45, y: 4.3, z: 2.2 }, lookAt: { x: 0.35, y: 2.3, z: -5.0 }, fov: 55 },
 ];
 
 const KEYFRAMES = {
-  // Ch 01: Origin (Deep Space, Planet positioned cleanly on the right 55-60% clear of left editorial copy)
   origin: {
     cameraPos: { x: -2.25, y: 0.15, z: 14.5 },
     lookAt: { x: 0.85, y: 0.0, z: 0.0 },
     fov: 40,
   },
-  // Ch 02: Descent final orbital glide anchor (blends smoothly into Ch 03 Unknown)
   descent: {
-    cameraPos: { x: 2.55, y: 4.82, z: 1.85 },
-    lookAt: { x: 4.15, y: 2.35, z: -5.2 },
+    cameraPos: { x: 2.55, y: 4.78, z: 1.95 },
+    lookAt: { x: 4.35, y: 2.65, z: -5.0 },
     fov: 48.5,
   },
-  // Ch 03: The Unknown (Sweeping alien canyon silhouettes beneath open celestial sky)
+  // Ch 03: Sweeping alien canyon with layered depth ridges & low horizon-emerging sun
   unknown: {
-    cameraPos: { x: -3.2, y: 3.6, z: 4.8 },
-    lookAt: { x: 1.2, y: 8.6, z: -34.0 },
-    fov: 50,
+    cameraPos: { x: -3.2, y: 2.8, z: 6.2 },
+    lookAt: { x: 3.2, y: 7.4, z: -46.0 },
+    fov: 49,
   },
-  // Ch 04: The Signal (Approaching the ancient artifact grounded in the basin)
+  // Ch 04: Slightly lower heroic framing looking across the basalt plinth at the monumental relic
   signal: {
-    cameraPos: { x: 2.9, y: 2.2, z: -7.8 },
-    lookAt: { x: -0.2, y: 0.6, z: -18.0 },
-    fov: 45,
-  },
-  // Ch 05: Exploration (Curated observation angle)
-  exploration: {
-    cameraPos: { x: -4.4, y: 2.6, z: -9.8 },
-    lookAt: { x: 0.2, y: 0.65, z: -18.0 },
+    cameraPos: { x: 3.15, y: 0.65, z: -6.4 },
+    lookAt: { x: -0.35, y: 1.25, z: -18.0 },
     fov: 44,
   },
-  // Ch 06: Horizon (Camera rises high above the ridge looking across mountains into the rising sun)
+  // Ch 05: Elevated ridge overlook framing canyon + recon vessel + artifact opposite ExplorationPanel
+  exploration: {
+    cameraPos: { x: -5.4, y: 2.85, z: -5.6 },
+    lookAt: { x: 2.0, y: 1.45, z: -22.0 },
+    fov: 46,
+  },
+  // Ch 06: High ridge vista across dark layered silhouettes toward the emerging dawn saddle
   horizon: {
-    cameraPos: { x: 0.0, y: 17.5, z: -6.0 },
-    lookAt: { x: 0.0, y: 13.5, z: -85.0 },
-    fov: 48,
+    cameraPos: { x: -1.4, y: 13.8, z: -3.5 },
+    lookAt: { x: 5.5, y: 10.6, z: -96.0 },
+    fov: 47,
   },
 };
 
@@ -418,8 +458,6 @@ export function evaluateCameraRig(
   const p = clamp01(rawProgress);
   const isPortrait = viewportAspect > 0 && viewportAspect < 0.85;
 
-  // Continuous C1 spline across Ch 01 -> Ch 02 orbital approach (p in [0..0.27]),
-  // then smoothly descending into Ch 03–06 keyframes
   let cameraPos: Vec3Tuple;
   let lookAt: Vec3Tuple;
   let fov: number;
@@ -469,15 +507,14 @@ export function evaluateCameraRig(
     fov = lerp(KEYFRAMES.exploration.fov, KEYFRAMES.horizon.fov, t);
   }
 
-  // Portrait mobile framing refinements for Chapters 03–06 (p >= 0.42 already matches Ch03 exit cleanly)
+  // Portrait mobile framing refinements for Chapters 03-06
   if (isPortrait && p >= 0.42) {
     fov = Math.min(60, fov + 7);
     cameraPos.z += 2.2;
-    // Lift Ch 04 artifact framing cleanly into upper half above bottom mobile narrative overlay
     const signalLift = smoothstep(0.46, 0.56, p) * (1 - smoothstep(0.68, 0.78, p));
-    lookAt.y -= signalLift * 2.35;
-    cameraPos.z += signalLift * 2.05;
-    cameraPos.y += signalLift * 0.35;
+    lookAt.y -= signalLift * 2.25;
+    cameraPos.z += signalLift * 2.1;
+    cameraPos.y += signalLift * 0.45;
   }
 
   // Exploration Chapter 05 focus overrides blended smoothly when in chapter 05 range
@@ -487,34 +524,33 @@ export function evaluateCameraRig(
   if (explorationWeight > 0.001 && explorationFocus) {
     let focusPos = KEYFRAMES.exploration.cameraPos;
     let focusLook = KEYFRAMES.exploration.lookAt;
-    let focusFov = 44;
+    let focusFov = 46;
 
     if (explorationFocus === 'planet') {
-      // Wide basalt valley & atmospheric horizon panorama opposite ExplorationPanel
+      // Wide basalt valley, recon vessel & twilight atmospheric horizon opposite ExplorationPanel
       focusPos = isPortrait
-        ? { x: -4.2, y: 4.5, z: -4.8 }
-        : { x: -5.4, y: 4.6, z: -6.4 };
+        ? { x: -4.2, y: 4.2, z: -4.2 }
+        : { x: -5.8, y: 3.4, z: -5.2 };
       focusLook = isPortrait
-        ? { x: 0.2, y: -0.6, z: -24.0 }
-        : { x: 2.6, y: 1.5, z: -24.0 };
-      focusFov = isPortrait ? 58 : 48;
+        ? { x: 0.4, y: -0.2, z: -26.0 }
+        : { x: 2.2, y: 1.9, z: -26.0 };
+      focusFov = isPortrait ? 57 : 47;
     } else if (explorationFocus === 'signal') {
       focusPos = isPortrait
-        ? { x: 3.4, y: 2.8, z: -5.2 }
-        : { x: 4.6, y: 2.8, z: -7.2 };
+        ? { x: 3.4, y: 2.4, z: -5.0 }
+        : { x: 4.8, y: 2.2, z: -6.8 };
       focusLook = isPortrait
-        ? { x: -0.1, y: -1.35, z: -18.0 }
-        : { x: -0.9, y: 1.1, z: -18.0 };
-      focusFov = isPortrait ? 55 : 46;
+        ? { x: -0.1, y: -1.15, z: -18.0 }
+        : { x: -1.2, y: 1.25, z: -18.0 };
+      focusFov = isPortrait ? 55 : 45;
     } else if (explorationFocus === 'artifact') {
-      // Frame the entire artifact cleanly opposite ExplorationPanel (left on desktop, upper half on mobile)
       focusPos = isPortrait
-        ? { x: -1.6, y: 2.2, z: -5.0 }
-        : { x: -3.2, y: 1.65, z: -8.2 };
+        ? { x: -1.6, y: 1.85, z: -4.8 }
+        : { x: -3.2, y: 1.35, z: -7.6 };
       focusLook = isPortrait
-        ? { x: 0.0, y: -1.65, z: -18.0 }
-        : { x: 1.85, y: 0.9, z: -18.0 };
-      focusFov = isPortrait ? 54 : 45;
+        ? { x: 0.0, y: -1.4, z: -18.0 }
+        : { x: 1.9, y: 1.05, z: -18.0 };
+      focusFov = isPortrait ? 54 : 44;
     }
 
     cameraPos = lerpVec3(cameraPos, focusPos, explorationWeight);
@@ -531,125 +567,139 @@ export function evaluateCameraRig(
     z: cameraPos.z,
   };
 
-  // Planet transforms (anchored naturally during approach; horizon curves smoothly without teleporting)
+  // Planet transforms (anchored naturally during approach)
   const horizonAnchorT = smoothstep(0.08, 0.22, p);
   const portraitCompactScale =
     isPortrait && viewportAspect > 0.5 ? 0.86 : 0.96;
   const originPlanetScale = isPortrait ? portraitCompactScale : 1.12;
-  const descentPlanetScale = isPortrait ? 1.18 : 1.32;
+  const descentPlanetScale = isPortrait ? 1.12 : 1.24;
 
   const originPlanetPos: Vec3Tuple = isPortrait
     ? { x: 0.0, y: 0.95, z: 0.0 }
     : { x: 3.45, y: 0.02, z: 0.0 };
   const descentPlanetPos: Vec3Tuple = isPortrait
-    ? { x: 0.0, y: -0.55, z: 0.0 }
-    : { x: 3.45, y: -0.55, z: 0.0 };
+    ? { x: 0.0, y: -0.88, z: 0.0 }
+    : { x: 3.6, y: -0.92, z: 0.0 };
 
   const planetPos = lerpVec3(originPlanetPos, descentPlanetPos, horizonAnchorT);
   const planetScale = lerp(originPlanetScale, descentPlanetScale, horizonAnchorT);
   const planetOpacity = 1 - smoothstep(0.27, 0.33, p);
 
-  // Cool blue atmospheric rim intensifies gently when skimming close to the curved orbital horizon
   const horizonGlow =
     smoothstep(0.07, 0.18, p) * (1 - smoothstep(0.26, 0.33, p));
 
-  // Chapter 01 Orbital Asteroid Belt passes gracefully behind camera as we advance inward toward the limb
   const orbitalBeltOpacity = 1 - smoothstep(0.06, 0.14, p);
 
-  // Distant Sun serves BOTH:
-  // 1) Ch 02 Horizon Sun (p 0.10 -> 0.29): emerges small & backlit just above the right curved planetary limb
-  // 2) Ch 03 Celestial Sky Sun (p 0.31 -> 0.53): untouched behind the basalt mountain ridges
+  // Distant Sun:
+  // 1) Ch 02 Horizon Sun (p 0.10 -> 0.29): luminous backlit star hugging the upper-right horizon curve
+  // 2) Ch 03 Celestial Sky Sun (p 0.31 -> 0.53): low, distant sun emerging behind the mountain saddle
   const ch2HorizonSunOpacity =
-    smoothstep(0.10, 0.17, p) * (1 - smoothstep(0.24, 0.29, p));
+    smoothstep(0.10, 0.16, p) * (1 - smoothstep(0.24, 0.29, p));
   const ch3SkySunOpacity =
     smoothstep(0.30, 0.37, p) * (1 - smoothstep(0.47, 0.53, p));
   const skySunOpacity = Math.max(ch2HorizonSunOpacity, ch3SkySunOpacity);
 
   const isCh3SunPhase = p >= 0.295;
   const ch2HorizonSunPos: Vec3Tuple = isPortrait
-    ? { x: 24.5, y: -39.5, z: -144.6 }
-    : { x: 96.0, y: -42.2, z: -126.0 };
+    ? { x: 11.0, y: -32.2, z: -145.0 }
+    : { x: 40.5, y: -22.2, z: -145.0 };
   const ch3SkySunPos: Vec3Tuple = isPortrait
-    ? { x: 10.5, y: 38.0, z: -155.0 }
-    : { x: 40.0, y: 40.0, z: -155.0 };
+    ? { x: 10.5, y: 18.8, z: -185.0 }
+    : { x: 25.0, y: 16.5, z: -185.0 };
 
   const skySunPos = isCh3SunPhase ? ch3SkySunPos : ch2HorizonSunPos;
   const skySunScale = isCh3SunPhase
     ? isPortrait
-      ? 0.92
-      : 1.08
+      ? 0.36
+      : 0.42
     : isPortrait
-      ? 0.095
-      : 0.11;
-  const skySunCoronaBoost = isCh3SunPhase ? 1.0 : 2.55;
+      ? 0.20
+      : 0.22;
+  const skySunCoronaBoost = 2.15;
 
-  // Chapter 02 Spacecraft orbital approach & atmospheric rim reveal
-  // Enters cleanly around 70-80% of transition, cruises on the right-center above the horizon clear of left text
-  const spacecraftOpacity =
-    smoothstep(0.13, 0.175, p) * (1 - smoothstep(0.255, 0.315, p));
-  const scFlightT = smoothstep(0.13, 0.295, p);
+  // Spacecraft trajectory:
+  // - Ch 02 Descent (p 0.115 -> 0.315): orbital entry above horizon rim
+  // - Ch 05 Exploration recon hover (p 0.70 -> 0.85, hidden on close artifact tab): low canyon patrol tying expedition together
+  const ch2SpacecraftOpacity =
+    smoothstep(0.115, 0.160, p) * (1 - smoothstep(0.26, 0.315, p));
+  const ch5ReconSuppress = explorationFocus === 'artifact' ? 0.0 : 1.0;
+  const ch5SpacecraftOpacity =
+    ch5ReconSuppress *
+    smoothstep(0.69, 0.75, p) *
+    (1 - smoothstep(0.82, 0.87, p));
+  const isCh5SpacecraftPhase = p >= 0.62;
+  const spacecraftOpacity = Math.max(ch2SpacecraftOpacity, ch5SpacecraftOpacity);
 
+  const scFlightT = smoothstep(0.115, 0.295, p);
   const scStart: Vec3Tuple = isPortrait
-    ? { x: -0.18, y: 3.05, z: -1.35 }
-    : { x: 4.15, y: 3.65, z: -0.45 };
+    ? { x: -0.05, y: 3.10, z: -1.1 }
+    : { x: 4.10, y: 3.72, z: -0.45 };
   const scMid: Vec3Tuple = isPortrait
-    ? { x: 0.14, y: 2.56, z: -2.75 }
-    : { x: 4.88, y: 3.12, z: -2.72 };
+    ? { x: 0.18, y: 2.74, z: -2.25 }
+    : { x: 4.65, y: 3.36, z: -1.95 };
   const scEnd: Vec3Tuple = isPortrait
-    ? { x: 0.45, y: 2.24, z: -3.75 }
-    : { x: 5.45, y: 2.75, z: -3.95 };
+    ? { x: 0.38, y: 2.48, z: -3.05 }
+    : { x: 5.05, y: 3.08, z: -3.05 };
 
-  const spacecraftPos =
+  const ch2SpacecraftPos =
     scFlightT < 0.55
       ? lerpVec3(scStart, scMid, scFlightT / 0.55)
       : lerpVec3(scMid, scEnd, (scFlightT - 0.55) / 0.45);
-
-  // With rotationDeg [0, 90, 0] and YXZ order, local -Z is Harbinger nose and +Z is engines:
-  // yaw y = -0.66 turns nose right-forward toward the distant horizon sun while exposing glowing blue stern engines on left-rear;
-  // pitch x = -0.13 dips nose into orbital descent; bank z = +0.20 tilts dorsal hull toward viewer.
-  const spacecraftRot: Vec3Tuple = {
-    x: lerp(-0.08, -0.18, scFlightT),
-    y: lerp(-0.74, -0.58, scFlightT),
-    z: lerp(0.24, 0.16, scFlightT),
+  const ch2SpacecraftRot: Vec3Tuple = {
+    x: lerp(-0.08, -0.16, scFlightT),
+    y: lerp(-1.16, -0.96, scFlightT),
+    z: lerp(0.18, 0.12, scFlightT),
   };
-  const spacecraftScale = (isPortrait ? 0.54 : 0.68) * lerp(0.98, 0.90, scFlightT);
+  const ch2SpacecraftScale = (isPortrait ? 0.80 : 1.08) * lerp(0.99, 0.93, scFlightT);
 
-  // Subtle orbital cloud wisps (kept restrained during horizon shot so ship & stars remain razor crisp,
-  // peaking gently during final descent into Ch 03 atmosphere)
+  const ch5FlightT = smoothstep(0.69, 0.86, p);
+  const ch5SpacecraftPos: Vec3Tuple = isPortrait
+    ? { x: -1.4 + ch5FlightT * 0.55, y: 2.15, z: -20.5 }
+    : { x: -4.2 + ch5FlightT * 0.75, y: 2.35, z: -19.5 };
+  const ch5SpacecraftRot: Vec3Tuple = {
+    x: -0.04,
+    y: -0.58 + ch5FlightT * 0.1,
+    z: 0.08,
+  };
+  const ch5SpacecraftScale = isPortrait ? 0.46 : 0.68;
+
+  const spacecraftPos = isCh5SpacecraftPhase ? ch5SpacecraftPos : ch2SpacecraftPos;
+  const spacecraftRot = isCh5SpacecraftPhase ? ch5SpacecraftRot : ch2SpacecraftRot;
+  const spacecraftScale = isCh5SpacecraftPhase ? ch5SpacecraftScale : ch2SpacecraftScale;
+
+  // Orbital cloud wisps during Ch 02 entry
   const cloudVeilOpacity =
-    smoothstep(0.16, 0.23, p) * 0.56 * (1 - smoothstep(0.29, 0.36, p)) +
-    smoothstep(0.23, 0.28, p) * 0.44 * (1 - smoothstep(0.30, 0.36, p));
+    smoothstep(0.16, 0.23, p) * 0.52 * (1 - smoothstep(0.29, 0.36, p)) +
+    smoothstep(0.23, 0.28, p) * 0.42 * (1 - smoothstep(0.30, 0.36, p));
 
-  // Chapter 03 Celestial asteroid field (strictly visible only in Ch 03)
+  // Chapter 03 Celestial asteroid field (multi-depth canyon & sky formations)
   const asteroidsOpacity =
-    smoothstep(0.29, 0.36, p) * (1 - smoothstep(0.46, 0.52, p));
+    smoothstep(0.29, 0.36, p) * (1 - smoothstep(0.47, 0.54, p));
 
-  // Atmospheric veil stays crisp in Ch 02 horizon shot, then thickens briefly during lower-atmo dive (0.25 -> 0.32)
   const atmosphereDensity =
     smoothstep(0.14, 0.22, p) * 0.32 * (1 - smoothstep(0.32, 0.44, p)) +
     smoothstep(0.23, 0.29, p) * 0.62 * (1 - smoothstep(0.32, 0.42, p));
 
-  // Terrain becomes 100% solid opaque before Chapter 03 opens so mountains cleanly occlude distant sky objects;
-  // Artifact emerges cleanly as Chapter 03 transitions toward Chapter 04 Signal.
   const terrainOpacity = smoothstep(0.25, 0.35, p);
   const artifactOpacity = smoothstep(0.47, 0.56, p);
 
-  // Studio environment intensity ramps smoothly for metallic Harbinger hull in Ch 02 while planet keeps envMap=0
+  // Keep RoomEnvironment IBL very restrained so nocturnal/dawn shadows stay deep and sculptural
   const environmentIntensity = clamp01(
-    0.03 + smoothstep(0.10, 0.20, p) * 0.78 + smoothstep(0.30, 0.44, p) * 0.19
+    0.03 + smoothstep(0.10, 0.20, p) * 0.26 + smoothstep(0.30, 0.44, p) * 0.08
   );
 
-  // Horizon Sun emerges cleanly above the mountain ridge in Chapter 06 (0.80 -> 0.96)
+  // Chapter 06 Horizon Sun emerges cleanly behind the distant mountain saddle (z = -172)
   const horizonT = smoothstep(0.80, 0.96, p);
-  const sunElevation = lerp(-4.0, 25.5, horizonT);
-  const sunIntensity = lerp(0.0, 3.4, horizonT);
+  const sunElevation = lerp(-12.0, 14.5, horizonT);
+  const sunIntensity = lerp(0.0, 2.35, horizonT);
+  const horizonSunPos: Vec3Tuple = { x: 24.0, y: sunElevation, z: -172.0 };
 
-  // Color & Fog choreography across the 6 chapters (linear-calibrated #090B10 deep space)
-  const deepSpace: [number, number, number] = [0.003, 0.0038, 0.0058];
-  const orbitalHorizonNavy: [number, number, number] = [0.0055, 0.011, 0.022];
-  const atmoBlue: [number, number, number] = [0.022, 0.048, 0.095];
-  const alienSlate: [number, number, number] = [0.018, 0.028, 0.048];
-  const horizonWarm: [number, number, number] = [0.19, 0.135, 0.095];
+  // Color & Fog choreography across the 6 chapters (linear-calibrated deep space -> dark slate -> muted dawn)
+  const deepSpace: [number, number, number] = [0.0018, 0.0026, 0.0044];
+  const orbitalHorizonNavy: [number, number, number] = [0.0020, 0.0038, 0.0085];
+  const atmoBlue: [number, number, number] = [0.015, 0.032, 0.068];
+  const alienNightSlate: [number, number, number] = [0.009, 0.015, 0.026];
+  const horizonDawnMist: [number, number, number] = [0.105, 0.068, 0.044];
 
   let skyColor: [number, number, number] = deepSpace;
   if (p < 0.23) {
@@ -657,75 +707,115 @@ export function evaluateCameraRig(
   } else if (p < 0.31) {
     skyColor = lerpColor(orbitalHorizonNavy, atmoBlue, smoothstep(0.23, 0.30, p));
   } else if (p < 0.45) {
-    skyColor = lerpColor(atmoBlue, alienSlate, smoothstep(0.31, 0.45, p));
+    skyColor = lerpColor(atmoBlue, alienNightSlate, smoothstep(0.31, 0.45, p));
   } else if (p < 0.80) {
-    skyColor = alienSlate;
+    skyColor = alienNightSlate;
   } else {
-    skyColor = lerpColor(alienSlate, horizonWarm, smoothstep(0.80, 0.96, p));
+    skyColor = lerpColor(alienNightSlate, horizonDawnMist, horizonT);
   }
 
   const fogColor = skyColor;
   let fogDensity: number;
   if (p < 0.23) {
-    // Keep planetary crust, shadows & stars razor-sharp through Ch 02 horizon shot
-    fogDensity = lerp(0.0012, 0.0022, smoothstep(0.10, 0.23, p));
+    fogDensity = lerp(0.001, 0.0012, smoothstep(0.10, 0.23, p));
   } else if (p < 0.31) {
-    fogDensity = lerp(0.0022, 0.016, smoothstep(0.23, 0.30, p));
+    fogDensity = lerp(0.0012, 0.011, smoothstep(0.23, 0.30, p));
   } else if (p < 0.48) {
-    fogDensity = lerp(0.016, 0.0028, smoothstep(0.30, 0.40, p));
+    fogDensity = lerp(0.011, 0.0048, smoothstep(0.30, 0.40, p));
   } else if (p < 0.80) {
-    fogDensity = lerp(0.0028, 0.012, smoothstep(0.48, 0.62, p));
+    fogDensity = lerp(0.0048, 0.0068, smoothstep(0.48, 0.62, p));
   } else {
-    fogDensity = lerp(0.012, 0.007, smoothstep(0.80, 0.96, p));
+    fogDensity = lerp(0.0068, 0.0056, horizonT);
   }
 
-  // Stars stay luminous through Ch 01 & Ch 02 orbital sky, soften briefly during Ch 02->03 dive, remain crisp in Ch 03
+  // Crisp sparse stars in deep space & high nocturnal sky (dimming gently during dawn)
   const originAndOrbitStars = 1 - smoothstep(0.23, 0.32, p);
-  const ch3SkyStars =
-    0.34 * smoothstep(0.30, 0.38, p) * (1 - smoothstep(0.50, 0.58, p));
-  const starOpacity = originAndOrbitStars + ch3SkyStars + horizonT * 0.12;
+  const ch345HighStars =
+    0.58 * smoothstep(0.30, 0.38, p) * (1 - smoothstep(0.80, 0.92, p));
+  const starOpacity = originAndOrbitStars + ch345HighStars + horizonT * 0.14;
 
-  // Deep-space skybox (skybox.jpg) stays crisp across Ch 01 -> Ch 02 upper orbital sky, softens during dive, returns crisp in Ch 03
+  // Logical skyboxOpacity contract preserved across Chapters 01-03
   const ch123Fade = 1 - smoothstep(0.47, 0.57, p);
-  const skyboxOpacity = ch123Fade * (1 - atmosphereDensity * 0.28);
+  const skyboxOpacity = ch123Fade * clamp01(1 - horizonGlow * 0.20 - atmosphereDensity * 0.18);
 
-  // Lighting choreography:
-  // Preserves Ch 01 planet directional starlight & terminator contrast, then swings smoothly toward
-  // the distant Ch 02 horizon sun for dramatic backlit ridges and shadowed twilight curvature!
+  // Synchronized Lighting Choreography:
+  // Every directional light vector originates from the visible solar/celestial direction of that chapter
   const spaceStarColor: [number, number, number] = [1.0, 0.95, 0.88];
-  const warmHorizonKey: [number, number, number] = [1.0, 0.88, 0.70];
-  const coolSilver: [number, number, number] = [0.80, 0.88, 0.96];
-  const warmSun: [number, number, number] = [0.98, 0.82, 0.62];
+  const warmHorizonKey: [number, number, number] = [1.0, 0.93, 0.84];
+  const ch3SunKey: [number, number, number] = [0.95, 0.74, 0.52];
+  const ch45GrazingKey: [number, number, number] = [0.78, 0.86, 0.98];
+  const warmDawnKey: [number, number, number] = [0.98, 0.72, 0.44];
 
   const originKeyPos: Vec3Tuple = { x: 14.5, y: 8.2, z: -0.2 };
-  const descentBacklitKeyPos: Vec3Tuple = { x: 18.5, y: 3.4, z: -14.0 };
+  const descentBacklitKeyPos: Vec3Tuple = { x: 5.5, y: 12.0, z: -24.0 };
   const spaceKeyPos = lerpVec3(originKeyPos, descentBacklitKeyPos, horizonGlow);
-  const terrainKeyPos: Vec3Tuple = { x: 16.0, y: 14.0, z: 18.0 };
-  const keyLightPos = lerpVec3(spaceKeyPos, terrainKeyPos, terrainOpacity);
+
+  // Ch 03 grazing key light aligned with the low distant sun at (25, 16.5, -185)
+  const ch3KeyPos: Vec3Tuple = { x: 24.0, y: 15.0, z: -72.0 };
+  // Ch 04-05 side-rear grazing light sculpting artifact bevels & canyon ridges
+  const ch45KeyPos: Vec3Tuple = { x: 15.5, y: 11.5, z: -26.0 };
+  // Ch 06 sunrise grazing light aligned with the dawn sun at (24, 14.5, -172)
+  const ch6KeyPos: Vec3Tuple = { x: 24.0, y: 14.5, z: -78.0 };
+
+  const signalBlend = smoothstep(0.47, 0.58, p);
+  const terrainActiveKeyPos = lerpVec3(
+    lerpVec3(ch3KeyPos, ch45KeyPos, signalBlend),
+    ch6KeyPos,
+    horizonT
+  );
+  const keyLightPos = lerpVec3(spaceKeyPos, terrainActiveKeyPos, terrainOpacity);
+
+  // Direct shadow frustum toward planet origin in space, and toward artifact basin in terrain chapters
+  const keyLightTarget = lerpVec3(
+    { x: 0, y: 0, z: 0 },
+    { x: 0, y: -0.8, z: -18.0 },
+    terrainOpacity
+  );
 
   const spaceFillPos: Vec3Tuple = { x: -13.0, y: -4.5, z: -8.0 };
-  const terrainRimPos: Vec3Tuple = { x: -14.0, y: 6.0, z: -24.0 };
+  const terrainRimPos: Vec3Tuple = { x: -18.0, y: 8.0, z: 12.0 };
   const rimLightPos = lerpVec3(spaceFillPos, terrainRimPos, terrainOpacity);
 
   const coolFillBlue: [number, number, number] = [0.20, 0.42, 0.76];
-  const descentRimBlue: [number, number, number] = [0.28, 0.62, 1.0];
-  const amberRim: [number, number, number] = [0.85, 0.54, 0.24];
+  const descentRimBlue: [number, number, number] = [0.06, 0.42, 1.0];
+  const slateFillBlue: [number, number, number] = [0.28, 0.45, 0.68];
+  const dawnFillBlue: [number, number, number] = [0.34, 0.48, 0.70];
   const spaceOrDescentRim = lerpColor(coolFillBlue, descentRimBlue, horizonGlow);
-  const rimLightColor = lerpColor(spaceOrDescentRim, amberRim, terrainOpacity);
+  const terrainFillColor = lerpColor(slateFillBlue, dawnFillBlue, horizonT);
+  const rimLightColor = lerpColor(spaceOrDescentRim, terrainFillColor, terrainOpacity);
 
+  // Keep ambient illumination restrained across terrain chapters so valleys remain dark & substantial
   const ambientIntensity =
-    lerp(0.052, 0.42, terrainOpacity) + horizonGlow * 0.015 + atmosphereDensity * 0.06 + horizonT * 0.35;
+    lerp(0.052, 0.16, terrainOpacity) -
+    horizonGlow * 0.025 +
+    atmosphereDensity * 0.02 +
+    horizonT * 0.05;
+
+  const terrainKeyIntensity = lerp(2.15, 1.75, signalBlend) + horizonT * 0.75;
   const keyLightIntensity =
-    Math.max(1.35, lerp(4.8, 1.48, terrainOpacity) - horizonGlow * 0.25) +
-    horizonT * 1.6;
-  const baseKeyColor = lerpColor(
-    lerpColor(spaceStarColor, warmHorizonKey, horizonGlow * 0.8),
-    coolSilver,
-    terrainOpacity
+    lerp(4.8 - horizonGlow * 0.45, terrainKeyIntensity, terrainOpacity);
+
+  const spaceKeyColor = lerpColor(spaceStarColor, warmHorizonKey, horizonGlow * 0.75);
+  const terrainKeyColor = lerpColor(
+    lerpColor(ch3SunKey, ch45GrazingKey, signalBlend),
+    warmDawnKey,
+    horizonT
   );
-  const keyLightColor = lerpColor(baseKeyColor, warmSun, smoothstep(0.55, 0.92, p));
+  const keyLightColor = lerpColor(spaceKeyColor, terrainKeyColor, terrainOpacity);
+
   const rimLightIntensity =
-    lerp(0.30, 1.15, terrainOpacity) + horizonGlow * 0.68 + horizonT * 0.9;
+    lerp(0.30 + horizonGlow * 0.42, 0.48 + signalBlend * 0.25 + horizonT * 0.35, terrainOpacity);
+
+  // Sky dome atmospheric solar scattering direction & strength (aligned with visible sun)
+  const skyScatterDir =
+    horizonT > 0.02
+      ? { x: horizonSunPos.x, y: Math.max(2.0, horizonSunPos.y), z: horizonSunPos.z }
+      : isCh3SunPhase
+        ? ch3SkySunPos
+        : ch2HorizonSunPos;
+  const skyScatterStrength = clamp01(
+    ch2HorizonSunOpacity * 0.08 + ch3SkySunOpacity * 0.44 + horizonT * 0.85
+  );
 
   return {
     cameraPos,
@@ -750,6 +840,7 @@ export function evaluateCameraRig(
     artifactOpacity,
     sunElevation,
     sunIntensity,
+    horizonSunPos,
     fogDensity,
     fogColor,
     skyColor,
@@ -757,6 +848,7 @@ export function evaluateCameraRig(
     keyLightIntensity,
     keyLightColor,
     keyLightPos,
+    keyLightTarget,
     rimLightIntensity,
     rimLightColor,
     rimLightPos,
@@ -764,6 +856,8 @@ export function evaluateCameraRig(
     skyboxOpacity: clamp01(skyboxOpacity),
     horizonGlow: clamp01(horizonGlow),
     skySunCoronaBoost,
+    skyScatterDir,
+    skyScatterStrength,
   };
 }
 
@@ -804,14 +898,8 @@ function seededUnit(seed: number): number {
 /**
  * Generates deterministic sparse, clustered orbital asteroid fragments around the full 360deg circumference
  * of the Chapter 01 planet using all 10 sculpted rock variants from asteroids.glb.
- * Distribution target: 96 desktop / 48 compact, ~69% back, ~21% mid, ~10% fg.
  */
 export function generateOrbitalBeltSpecs(compact = false): OrbitalBeltAsteroidSpec[] {
-  // With TILT_X = -62deg:
-  // - Upper rear arc (20deg..160deg) projects BEHIND the planet (z < -0.5) & arches around upper limbs
-  // - Flanks (-16deg..14deg and 164deg..204deg) wrap left and right orbital edges (mid)
-  // - Lower front arc (218deg..326deg) passes gracefully across foreground (z > 2.0)
-  // Irregular clusters with natural open gaps (not a uniform Saturn-like ring):
   const backAnglesDegFull = [
     21, 23, 26, 29, 32, 36, 40, 44, 49, 54, 60,
     72, 75, 79, 83, 87, 92, 97, 102, 107, 113, 118,
@@ -820,25 +908,25 @@ export function generateOrbitalBeltSpecs(compact = false): OrbitalBeltAsteroidSp
     104, 110, 116, 130, 138, 145, 151, 157,
     22, 31, 42, 51, 77, 85, 99, 109, 134, 142,
     154, 63, 121, 35, 91, 147,
-  ]; // 66 back (68.75%)
+  ];
 
   const midAnglesDegFull = [
     -16, -11, -6, -1, 4, 9, 13, -13, 2, 11,
     165, 170, 175, 180, 185, 190, 196, 202, 172, 188,
-  ]; // 20 mid (20.83%)
+  ];
 
   const fgAnglesDegFull = [
     220, 229, 240, 253, 266, 280, 294, 306, 316, 325,
-  ]; // 10 fg (10.42%)
+  ];
 
   const backAngles = compact
-    ? backAnglesDegFull.filter((_, idx) => idx % 2 === 0) // 33 back (68.75%)
+    ? backAnglesDegFull.filter((_, idx) => idx % 2 === 0)
     : backAnglesDegFull;
   const midAngles = compact
-    ? midAnglesDegFull.filter((_, idx) => idx % 2 === 0) // 10 mid (20.83%)
+    ? midAnglesDegFull.filter((_, idx) => idx % 2 === 0)
     : midAnglesDegFull;
   const fgAngles = compact
-    ? fgAnglesDegFull.filter((_, idx) => idx % 2 === 0) // 5 fg (10.42%)
+    ? fgAnglesDegFull.filter((_, idx) => idx % 2 === 0)
     : fgAnglesDegFull;
 
   const specs: OrbitalBeltAsteroidSpec[] = [];
@@ -891,7 +979,6 @@ export function generateOrbitalBeltSpecs(compact = false): OrbitalBeltAsteroidSp
           ? 0.112 + u3 * 0.046
           : 0.058 + u3 * 0.048;
     } else {
-      // Foreground fragments remain restrained so they add depth without blocking the planet
       radius = compact
         ? onLeftSide
           ? 4.12 + u1 * 0.42
@@ -948,7 +1035,6 @@ export function evaluateOrbitalAsteroidTransform(
   rotation: Vec3Tuple;
   scale: Vec3Tuple;
 } {
-  // Subtle scroll-based parallax across Chapter 01 scroll span [0 -> 0.16]
   const parallaxT = clamp01(scrollProgress / 0.16);
   const parallaxAngle =
     spec.layer === 'fg'
@@ -969,7 +1055,6 @@ export function evaluateOrbitalAsteroidTransform(
   const y0 = r * Math.sin(angle);
   const z0 = spec.planeOffset + Math.cos(elapsed * 0.28 + spec.phase) * spec.bobAmp;
 
-  // Apply orbital inclination: Y (-12deg) -> X (-56deg) -> Z (+14deg)
   const x1 = x0 * COS_TY + z0 * SIN_TY;
   const y1 = y0;
   const z1 = -x0 * SIN_TY + z0 * COS_TY;

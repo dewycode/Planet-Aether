@@ -119,7 +119,7 @@ export const EXTERNAL_ASSETS: Record<AssetSlotId, ExternalAssetConfig> = {
     groundToBase: false,
     castShadow: false,
     receiveShadow: true,
-    envMapIntensity: 1.85,
+    envMapIntensity: 0.45,
     playEmbeddedAnimations: true,
   },
 
@@ -138,7 +138,7 @@ export const EXTERNAL_ASSETS: Record<AssetSlotId, ExternalAssetConfig> = {
     groundToBase: false,
     castShadow: false,
     receiveShadow: true,
-    envMapIntensity: 0.28,
+    envMapIntensity: 0.16,
     playEmbeddedAnimations: false,
     options: {
       bobAmplitude: 0.24,
@@ -156,7 +156,7 @@ export const EXTERNAL_ASSETS: Record<AssetSlotId, ExternalAssetConfig> = {
     scale: [1, 1, 1],
     position: [0, 0, 0],
     rotationDeg: [0, 0, 0],
-    autoFitSize: 22.0, // Monumental distant celestial star behind the mountain range
+    autoFitSize: 16.0, // Distant horizon-emerging star behind the mountain pass
     autoCenter: true,
     groundToBase: false,
     castShadow: false,
@@ -171,7 +171,7 @@ export const EXTERNAL_ASSETS: Record<AssetSlotId, ExternalAssetConfig> = {
     chapters: 'Chapter 03–06 Alien Terrain PBR Surface Textures',
     enabled: true,
     useFallbackWhenMissing: true,
-    loadThresholdProgress: 0.03,
+    loadThresholdProgress: 0.0,
     scale: [1, 1, 1],
     position: [0, 0, 0],
     rotationDeg: [0, 0, 0],
@@ -180,7 +180,7 @@ export const EXTERNAL_ASSETS: Record<AssetSlotId, ExternalAssetConfig> = {
     groundToBase: false,
     castShadow: false,
     receiveShadow: true,
-    envMapIntensity: 0.25,
+    envMapIntensity: 0.08,
     playEmbeddedAnimations: false,
   },
 
@@ -211,14 +211,14 @@ export const EXTERNAL_ASSETS: Record<AssetSlotId, ExternalAssetConfig> = {
     useFallbackWhenMissing: true,
     loadThresholdProgress: 0.08,
     scale: [1, 1, 1],
-    position: [0, 0, 0],
-    rotationDeg: [0, 0, 0],
-    autoFitSize: 6.2, // Grounded monumental relic inside central basin
+    position: [0, -0.24, 0],
+    rotationDeg: [0, 38, 0],
+    autoFitSize: 6.4, // Grounded monumental relic seated into the stepped basalt plinth
     autoCenter: true,
     groundToBase: true,
     castShadow: true,
     receiveShadow: true,
-    envMapIntensity: 0.68,
+    envMapIntensity: 0.32,
     playEmbeddedAnimations: true,
     options: {
       corePartNames: ['core', 'crystal', 'gem', 'heart'],

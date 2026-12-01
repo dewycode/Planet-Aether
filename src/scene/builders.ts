@@ -21,6 +21,7 @@ import {
 import {
   generateParticleSprite,
   generatePlanetTextures,
+  generateStarSprite,
   generateTerrainMicroTexture,
 } from './textures';
 
@@ -113,7 +114,7 @@ export function buildPlanetSystem(
   group.add(externalRoot);
 
   const textures = generatePlanetTextures(maxAnisotropy);
-  const sprite = generateParticleSprite();
+  const sprite = generateStarSprite();
 
   // 1. Core planetary sphere (very low envMapIntensity so night side falls into deep space shadow)
   const sphereGeo = new THREE.SphereGeometry(3.2, 64, 48);
@@ -151,11 +152,13 @@ export function buildPlanetSystem(
   const atmoGeo = new THREE.SphereGeometry(3.31, 64, 48);
   const atmosphereMaterial = createAtmosphereMaterial();
   const atmoMesh = new THREE.Mesh(atmoGeo, atmosphereMaterial);
+  atmoMesh.renderOrder = 1;
   group.add(atmoMesh);
 
   const atmoLimbGeo = new THREE.SphereGeometry(3.212, 64, 48);
   const atmosphereLimbMaterial = createAtmosphereLimbMaterial();
   const atmoLimbMesh = new THREE.Mesh(atmoLimbGeo, atmosphereLimbMaterial);
+  atmoLimbMesh.renderOrder = 1;
   group.add(atmoLimbMesh);
 
   // 4. Optional planetary ring arc (disabled by default so the asteroid belt defines the orbital path)
@@ -167,15 +170,15 @@ export function buildPlanetSystem(
   ringMesh.visible = false;
   group.add(ringMesh);
 
-  // 5. Subtle deep-space cosmic nebula backdrop (single additive plane)
+  // 5. Disable washed-out procedural nebula plane for clean deep space aesthetics
   const nebulaGeo = new THREE.PlaneGeometry(140, 92);
   const nebulaMaterial = createCosmicNebulaMaterial();
   const nebulaMesh = new THREE.Mesh(nebulaGeo, nebulaMaterial);
   nebulaMesh.position.set(4, 2, -56);
-  // Placed inside stars coordinate system (world-anchored, not scaled with planet)
+  nebulaMesh.visible = false;
 
-  // 6. Sparse deep space starfield across varied visual depths
-  const starCount = 1750;
+  // 6. Crisp multi-magnitude pinpoint starfield at optical infinity (centered on camera each frame)
+  const starCount = compactBelt ? 950 : 1450;
   const positions = new Float32Array(starCount * 3);
   const colors = new Float32Array(starCount * 3);
   const colorObj = new THREE.Color();
@@ -183,20 +186,20 @@ export function buildPlanetSystem(
   for (let i = 0; i < starCount; i++) {
     const theta = Math.random() * Math.PI * 2;
     const phi = Math.acos(2 * Math.random() - 1);
-    const radius = 28 + Math.random() * 68;
+    const radius = 185 + Math.random() * 42;
 
     positions[i * 3] = radius * Math.sin(phi) * Math.cos(theta);
     positions[i * 3 + 1] = radius * Math.sin(phi) * Math.sin(theta);
-    positions[i * 3 + 2] = radius * Math.cos(phi) - 12;
+    positions[i * 3 + 2] = radius * Math.cos(phi);
 
     const temp = Math.random();
-    const brightness = 0.45 + Math.pow(Math.random(), 2.4) * 0.55;
-    if (temp < 0.16) {
-      colorObj.set('#F5E6CD');
-    } else if (temp < 0.58) {
-      colorObj.set('#EBF2FC');
+    const brightness = 0.30 + Math.pow(Math.random(), 2.8) * 0.70;
+    if (temp < 0.14) {
+      colorObj.set('#F3E1C4');
+    } else if (temp < 0.62) {
+      colorObj.set('#EBF2FD');
     } else {
-      colorObj.set('#9DC0E6');
+      colorObj.set('#96B9E0');
     }
     colors[i * 3] = colorObj.r * brightness;
     colors[i * 3 + 1] = colorObj.g * brightness;
@@ -208,16 +211,20 @@ export function buildPlanetSystem(
   starGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
 
   const starsMaterial = new THREE.PointsMaterial({
-    size: 0.44,
+    size: 1.15,
     map: sprite,
     vertexColors: true,
     transparent: true,
-    opacity: 0.95,
+    opacity: 0.94,
     depthWrite: false,
+    depthTest: true,
+    fog: false,
     blending: THREE.AdditiveBlending,
     sizeAttenuation: true,
   });
   const stars = new THREE.Points(starGeo, starsMaterial);
+  stars.renderOrder = -99;
+  stars.frustumCulled = false;
 
   // 4b. Sparse irregular orbital asteroid belt (instanced across 5 sculpted rocky silhouettes)
   const orbitalBeltGroup = new THREE.Group();
@@ -239,10 +246,10 @@ export function buildPlanetSystem(
   });
 
   const beltPalette = [
-    new THREE.Color('#6A7485'), // Sunlit graphite
-    new THREE.Color('#8B755E'), // Warm silicate bronze
-    new THREE.Color('#505968'), // Basalt slate
-    new THREE.Color('#7D899B'), // Cold metallic stone
+    new THREE.Color('#515A68'), // Sunlit graphite
+    new THREE.Color('#6F5D4A'), // Warm silicate bronze
+    new THREE.Color('#3C4350'), // Basalt slate
+    new THREE.Color('#626C7D'), // Cold metallic stone
   ];
 
   const beltSpecs = generateOrbitalBeltSpecs(compactBelt);
@@ -283,6 +290,11 @@ export function buildPlanetSystem(
   let externalActive = false;
   let externalBindings: OpacityBinding[] = [];
   let externalSpinSpeed = 0.035;
+  const externalPlanetMats: Array<{
+    mat: THREE.MeshStandardMaterial;
+    origColor: THREE.Color;
+  }> = [];
+  const _nightTint = new THREE.Color();
 
   const activateProceduralFallback = () => {
     if (externalActive) return;
@@ -299,12 +311,28 @@ export function buildPlanetSystem(
   ) => {
     if (record.status !== 'loaded' || !record.scene) return;
     externalRoot.clear();
+    externalPlanetMats.length = 0;
     externalRoot.add(record.scene);
     externalRoot.visible = true;
     proceduralBodyGroup.visible = false;
     externalActive = true;
     externalBindings = record.opacityBindings;
     externalSpinSpeed = config.options?.spinSpeed ?? 0.035;
+
+    record.scene.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh || !mesh.material) return;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const m of mats) {
+        const std = m as THREE.MeshStandardMaterial;
+        if (std && std.color) {
+          externalPlanetMats.push({
+            mat: std,
+            origColor: std.color.clone(),
+          });
+        }
+      }
+    });
 
     const showAtmo = config.options?.keepProceduralAtmosphere ?? true;
     atmoMesh.visible = showAtmo;
@@ -338,9 +366,9 @@ export function buildPlanetSystem(
       map: srcStd?.map ?? null,
       normalMap: srcStd?.normalMap ?? null,
       roughnessMap: srcStd?.roughnessMap ?? null,
-      roughness: 0.78,
-      metalness: 0.16,
-      envMapIntensity: 0.32,
+      roughness: 0.84,
+      metalness: 0.12,
+      envMapIntensity: 0.16,
       transparent: false,
       opacity: 1,
     });
@@ -356,10 +384,10 @@ export function buildPlanetSystem(
     activeBeltMaterial = glbBeltMat;
 
     const extPalette = [
-      new THREE.Color('#D4DCE6'),
-      new THREE.Color('#E2D2BD'),
-      new THREE.Color('#B4C0D0'),
-      new THREE.Color('#C6D0DD'),
+      new THREE.Color('#A8B2BF'),
+      new THREE.Color('#B5A694'),
+      new THREE.Color('#8A95A5'),
+      new THREE.Color('#9AA4B2'),
     ];
 
     const meshCount = templates.length;
@@ -427,12 +455,35 @@ export function buildPlanetSystem(
     horizonGlow = 0,
     keyLightPos?: { x: number; y: number; z: number }
   ) => {
+    const nightFactor = Math.pow(Math.max(0, Math.min(1, horizonGlow)), 0.72);
     if (externalActive) {
       externalRoot.rotation.y = elapsed * externalSpinSpeed;
+      for (let i = 0; i < externalPlanetMats.length; i++) {
+        const entry = externalPlanetMats[i];
+        if (nightFactor > 0.001) {
+          _nightTint.copy(entry.origColor).multiplyScalar(0.035);
+          _nightTint.r *= 0.45;
+          _nightTint.g *= 0.68;
+          _nightTint.b *= 1.15;
+          entry.mat.color.copy(entry.origColor).lerp(_nightTint, nightFactor);
+        } else {
+          entry.mat.color.copy(entry.origColor);
+        }
+      }
       applyOpacityBindings(externalBindings, planetOpacity);
     } else if (proceduralBodyGroup.visible) {
       surfaceMesh.rotation.y = elapsed * 0.035;
       cloudMesh.rotation.y = elapsed * 0.052;
+      surfaceMaterial.color.setRGB(
+        1 - nightFactor * 0.96,
+        1 - nightFactor * 0.94,
+        1 - nightFactor * 0.88
+      );
+      cloudMaterial.color.setRGB(
+        1 - nightFactor * 0.94,
+        1 - nightFactor * 0.90,
+        1 - nightFactor * 0.82
+      );
       surfaceMaterial.opacity = planetOpacity;
       cloudMaterial.opacity = planetOpacity * (0.68 + atmosphereDensity * 0.25);
     }
@@ -441,8 +492,8 @@ export function buildPlanetSystem(
       ringMesh.rotation.z = elapsed * 0.012;
       ringMaterial.uniforms.uOpacity.value = planetOpacity;
     }
-    const atmoGain = planetOpacity * (0.95 + atmosphereDensity * 0.28 + horizonGlow * 0.35);
-    atmoMesh.scale.setScalar(1 + horizonGlow * 0.028);
+    const atmoGain = planetOpacity * (0.95 + atmosphereDensity * 0.28 + horizonGlow * 0.45);
+    atmoMesh.scale.setScalar(1 + horizonGlow * 0.042);
     atmosphereMaterial.uniforms.uOpacity.value = atmoGain;
     atmosphereLimbMaterial.uniforms.uOpacity.value = atmoGain;
     atmosphereMaterial.uniforms.uHorizonGlow.value = horizonGlow;
@@ -478,15 +529,11 @@ export function buildPlanetSystem(
     }
 
     stars.visible = starOpacity > 0.01;
-    // Keep subtle 3D parallax depth stars when skybox.jpg serves as the primary backdrop
-    starsMaterial.opacity = starOpacity * (skyboxLoaded ? 0.28 : 0.85);
-    stars.rotation.y = elapsed * 0.003;
+    starsMaterial.opacity = starOpacity * 0.90;
+    stars.rotation.y = elapsed * 0.0022;
 
-    const showProceduralNebula = !skyboxLoaded && starOpacity > 0.02;
-    nebulaMesh.visible = showProceduralNebula;
-    nebulaMaterial.uniforms.uOpacity.value = showProceduralNebula
-      ? starOpacity * 0.85
-      : 0;
+    nebulaMesh.visible = false;
+    nebulaMaterial.uniforms.uOpacity.value = 0;
   };
 
   const dispose = () => {
@@ -566,7 +613,10 @@ export interface LandscapeHandle {
   hasExternalTerrain: () => boolean;
   hasExternalRocks: () => boolean;
   attachExternalTerrain: (record: LoadedAssetRecord) => void;
-  attachTerrainTextures: (record: LoadedAssetRecord) => void;
+  attachTerrainTextures: (
+    record: LoadedAssetRecord,
+    extraDaisMat?: THREE.MeshStandardMaterial
+  ) => void;
   attachExternalRocks: (
     record: LoadedAssetRecord,
     config: ExternalAssetConfig
@@ -575,12 +625,16 @@ export interface LandscapeHandle {
     elapsed: number,
     terrainOpacity: number,
     atmosphereDensity: number,
-    dummy: THREE.Object3D
+    dummy: THREE.Object3D,
+    shardOpacity?: number
   ) => void;
   dispose: () => void;
 }
 
-export function buildAlienLandscape(maxAnisotropy: number): LandscapeHandle {
+export function buildAlienLandscape(
+  maxAnisotropy: number,
+  compactDevice = false
+): LandscapeHandle {
   const group = new THREE.Group();
   const proceduralTerrainGroup = new THREE.Group();
   proceduralTerrainGroup.name = 'landscape_procedural_terrain';
@@ -599,29 +653,43 @@ export function buildAlienLandscape(maxAnisotropy: number): LandscapeHandle {
   const micro = generateTerrainMicroTexture(maxAnisotropy);
   const sprite = generateParticleSprite();
 
-  // 1. Displaced alien terrain with cool nocturnal mineral strata vertex colors
-  const terrainGeo = new THREE.PlaneGeometry(170, 170, 128, 128);
+  // 1. Wide multi-depth displaced alien terrain (z = +26 to -194) with slope & valley AO shading
+  const seg = compactDevice ? 96 : 132;
+  const terrainGeo = new THREE.PlaneGeometry(240, 220, seg, seg);
   terrainGeo.rotateX(-Math.PI / 2);
 
   const posAttr = terrainGeo.attributes.position;
   const colorArray = new Float32Array(posAttr.count * 3);
-  const cLow = new THREE.Color('#070B12');
-  const cMid = new THREE.Color('#111A28');
-  const cHigh = new THREE.Color('#223044');
+  const cValley = new THREE.Color('#141A24');
+  const cSlope = new THREE.Color('#283444');
+  const cRidge = new THREE.Color('#435166');
   const cTemp = new THREE.Color();
+  const eps = 1.4;
 
   for (let i = 0; i < posAttr.count; i++) {
     const x = posAttr.getX(i);
-    const z = posAttr.getZ(i) - 24;
+    const z = posAttr.getZ(i) - 84;
     posAttr.setZ(i, z);
     const h = groundHeightAt(x, z);
     posAttr.setY(i, h);
 
-    const hNorm = THREE.MathUtils.clamp((h + 2.2) / 14.0, 0, 1);
-    if (hNorm < 0.45) {
-      cTemp.copy(cLow).lerp(cMid, hNorm / 0.45);
+    // Estimate local slope & concavity so valleys/crevices hold natural ambient occlusion
+    const hx1 = groundHeightAt(x + eps, z);
+    const hx0 = groundHeightAt(x - eps, z);
+    const hz1 = groundHeightAt(x, z + eps);
+    const hz0 = groundHeightAt(x, z - eps);
+    const avgNeighbor = 0.25 * (hx1 + hx0 + hz1 + hz0);
+    const concavity = THREE.MathUtils.clamp((avgNeighbor - h) * 0.65, -0.35, 0.45);
+    const dX = (hx1 - hx0) / (2 * eps);
+    const dZ = (hz1 - hz0) / (2 * eps);
+    const slopeSteep = 1.0 - 1.0 / Math.sqrt(dX * dX + 1.0 + dZ * dZ);
+
+    const hNorm = THREE.MathUtils.clamp((h + 2.2) / 16.5, 0, 1);
+    const shade = THREE.MathUtils.clamp(hNorm * 0.78 + slopeSteep * 0.42 - concavity * 0.35, 0, 1);
+    if (shade < 0.44) {
+      cTemp.copy(cValley).lerp(cSlope, shade / 0.44);
     } else {
-      cTemp.copy(cMid).lerp(cHigh, (hNorm - 0.45) / 0.55);
+      cTemp.copy(cSlope).lerp(cRidge, (shade - 0.44) / 0.56);
     }
     colorArray[i * 3] = cTemp.r;
     colorArray[i * 3 + 1] = cTemp.g;
@@ -634,10 +702,11 @@ export function buildAlienLandscape(maxAnisotropy: number): LandscapeHandle {
   const terrainMaterial = new THREE.MeshStandardMaterial({
     vertexColors: true,
     bumpMap: micro.bumpMap,
-    bumpScale: 0.16,
+    bumpScale: 0.18,
     roughnessMap: micro.roughnessMap,
-    roughness: 0.88,
-    metalness: 0.08,
+    roughness: 0.90,
+    metalness: 0.06,
+    envMapIntensity: 0.06,
     transparent: true,
     opacity: 0,
   });
@@ -646,31 +715,41 @@ export function buildAlienLandscape(maxAnisotropy: number): LandscapeHandle {
   terrainMesh.receiveShadow = true;
   proceduralTerrainGroup.add(terrainMesh);
 
-  // 2. Grounded faceted basalt crags nestled along the lower canyon floor
+  // 2. Grounded faceted basalt crags along foreground & midground canyon slopes (cast + receive shadow)
   const outcropGeo = createIrregularAsteroidGeometry(4);
   const outcropMaterial = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#111720'),
-    roughness: 0.88,
-    metalness: 0.1,
+    color: new THREE.Color('#273242'),
+    roughness: 0.90,
+    metalness: 0.08,
+    envMapIntensity: 0.08,
     flatShading: true,
     transparent: true,
     opacity: 0,
   });
 
-  const outcropCount = 26;
+  const outcropCount = compactDevice ? 30 : 42;
   const outcropMesh = new THREE.InstancedMesh(
     outcropGeo,
     outcropMaterial,
     outcropCount
   );
+  outcropMesh.castShadow = true;
+  outcropMesh.receiveShadow = true;
   const dummyInit = new THREE.Object3D();
   const tint = new THREE.Color();
 
   for (let i = 0; i < outcropCount; i++) {
     const side = i % 2 === 0 ? -1 : 1;
-    const x = side * (11 + ((i * 2.9) % 16));
-    const z = -9 - ((i * 3.8) % 28);
-    const y = groundHeightAt(x, z) - 0.82;
+    const band = i < 24 ? 0 : 1;
+    const x =
+      band === 0
+        ? side * (9.5 + ((i * 3.1) % 24))
+        : side * (14.0 + ((i * 4.7) % 34));
+    const z =
+      band === 0
+        ? -5.0 - ((i * 4.3) % 34)
+        : -34.0 - ((i * 5.9) % 44);
+    const y = groundHeightAt(x, z) - 0.68;
 
     dummyInit.position.set(x, y, z);
     dummyInit.rotation.set(
@@ -678,12 +757,12 @@ export function buildAlienLandscape(maxAnisotropy: number): LandscapeHandle {
       (i * 1.17) % (Math.PI * 2),
       ((i % 3) - 1) * 0.22
     );
-    const s = 0.65 + ((i * 0.27) % 0.95);
-    dummyInit.scale.set(s * 1.25, s * (0.65 + (i % 3) * 0.22), s * 1.1);
+    const s = (band === 0 ? 0.72 : 1.15) + ((i * 0.29) % 1.1);
+    dummyInit.scale.set(s * 1.32, s * (0.72 + (i % 3) * 0.26), s * 1.12);
     dummyInit.updateMatrix();
     outcropMesh.setMatrixAt(i, dummyInit.matrix);
 
-    const shade = 0.78 + ((i * 0.13) % 0.25);
+    const shade = 0.75 + ((i * 0.13) % 0.28);
     tint.setRGB(shade, shade * 1.02, shade * 1.06);
     outcropMesh.setColorAt(i, tint);
   }
@@ -698,8 +777,9 @@ export function buildAlienLandscape(maxAnisotropy: number): LandscapeHandle {
 
   const shardMaterial = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#161F2C'),
-    roughness: 0.78,
-    metalness: 0.18,
+    roughness: 0.84,
+    metalness: 0.12,
+    envMapIntensity: 0.1,
     flatShading: true,
     transparent: true,
     opacity: 0,
@@ -728,24 +808,24 @@ export function buildAlienLandscape(maxAnisotropy: number): LandscapeHandle {
   shardMesh.frustumCulled = false;
   group.add(shardMesh);
 
-  // 4. Atmospheric valley mist & floating mineral dust
-  const mistCount = 320;
+  // 4. Subtle low-canyon atmospheric mist drift (no additive white snow dots)
+  const mistCount = compactDevice ? 60 : 110;
   const mistPos = new Float32Array(mistCount * 3);
   for (let i = 0; i < mistCount; i++) {
-    mistPos[i * 3] = (Math.random() - 0.5) * 46;
-    mistPos[i * 3 + 1] = -0.8 + Math.random() * 11;
-    mistPos[i * 3 + 2] = 4 - Math.random() * 58;
+    mistPos[i * 3] = (Math.random() - 0.5) * 56;
+    mistPos[i * 3 + 1] = -1.6 + Math.random() * 3.4;
+    mistPos[i * 3 + 2] = -2 - Math.random() * 64;
   }
   const mistGeo = new THREE.BufferGeometry();
   mistGeo.setAttribute('position', new THREE.BufferAttribute(mistPos, 3));
   const mistMaterial = new THREE.PointsMaterial({
-    size: 0.45,
+    size: 2.6,
     map: sprite,
-    color: new THREE.Color('#9AB9DC'),
+    color: new THREE.Color('#2B3A50'),
     transparent: true,
     opacity: 0,
     depthWrite: false,
-    blending: THREE.AdditiveBlending,
+    blending: THREE.NormalBlending,
     sizeAttenuation: true,
   });
   const mistPoints = new THREE.Points(mistGeo, mistMaterial);
@@ -770,7 +850,10 @@ export function buildAlienLandscape(maxAnisotropy: number): LandscapeHandle {
     externalTerrainBindings = record.opacityBindings;
   };
 
-  const attachTerrainTextures = (record: LoadedAssetRecord) => {
+  const attachTerrainTextures = (
+    record: LoadedAssetRecord,
+    extraDaisMat?: THREE.MeshStandardMaterial
+  ) => {
     if (record.status !== 'loaded' || !record.scene) return;
 
     let srcMat: THREE.MeshStandardMaterial | null = null;
@@ -800,22 +883,22 @@ export function buildAlienLandscape(maxAnisotropy: number): LandscapeHandle {
       return cloned;
     };
 
-    const tMap = configureTiledTexture(mat.map, 22);
-    const tNormal = configureTiledTexture(mat.normalMap, 22);
-    const tRough = configureTiledTexture(mat.roughnessMap, 22);
+    const tMap = configureTiledTexture(mat.map, 26);
+    const tNormal = configureTiledTexture(mat.normalMap, 26);
+    const tRough = configureTiledTexture(mat.roughnessMap, 26);
 
     if (tMap) terrainMaterial.map = tMap;
     if (tNormal) {
       terrainMaterial.normalMap = tNormal;
-      terrainMaterial.normalScale.set(1.15, 1.15);
+      terrainMaterial.normalScale.set(1.45, 1.45);
       terrainMaterial.bumpMap = null;
     }
     if (tRough) terrainMaterial.roughnessMap = tRough;
-    // Cool slate-blue color multiplier turns dirt_floor0 into nocturnal dark blue-grey alien basalt
-    terrainMaterial.color.set('#1B2A3E');
-    terrainMaterial.roughness = 0.88;
-    terrainMaterial.metalness = 0.10;
-    terrainMaterial.envMapIntensity = 0.22;
+    // Calibrated nocturnal slate-basalt multiplier working harmoniously with slope/valley AO vertexColors
+    terrainMaterial.color.set('#5C6F88');
+    terrainMaterial.roughness = 0.90;
+    terrainMaterial.metalness = 0.06;
+    terrainMaterial.envMapIntensity = 0.06;
     terrainMaterial.needsUpdate = true;
 
     const oMap = configureTiledTexture(mat.map, 3);
@@ -824,12 +907,31 @@ export function buildAlienLandscape(maxAnisotropy: number): LandscapeHandle {
     if (oMap) outcropMaterial.map = oMap;
     if (oNormal) {
       outcropMaterial.normalMap = oNormal;
-      outcropMaterial.normalScale.set(0.95, 0.95);
+      outcropMaterial.normalScale.set(1.1, 1.1);
     }
     if (oRough) outcropMaterial.roughnessMap = oRough;
-    outcropMaterial.color.set('#162233');
+    outcropMaterial.color.set('#283444');
+    outcropMaterial.envMapIntensity = 0.08;
     outcropMaterial.flatShading = false;
     outcropMaterial.needsUpdate = true;
+
+    if (extraDaisMat) {
+      const dMap = configureTiledTexture(mat.map, 2.2);
+      const dNormal = configureTiledTexture(mat.normalMap, 2.2);
+      const dRough = configureTiledTexture(mat.roughnessMap, 2.2);
+      if (dMap) extraDaisMat.map = dMap;
+      if (dNormal) {
+        extraDaisMat.normalMap = dNormal;
+        extraDaisMat.normalScale.set(1.15, 1.15);
+        extraDaisMat.bumpMap = null;
+      }
+      if (dRough) extraDaisMat.roughnessMap = dRough;
+      extraDaisMat.color.set('#0F141D');
+      extraDaisMat.roughness = 0.95;
+      extraDaisMat.metalness = 0.03;
+      extraDaisMat.envMapIntensity = 0.02;
+      extraDaisMat.needsUpdate = true;
+    }
   };
 
   const attachExternalRocks = (
@@ -900,7 +1002,8 @@ export function buildAlienLandscape(maxAnisotropy: number): LandscapeHandle {
     elapsed: number,
     terrainOpacity: number,
     atmosphereDensity: number,
-    dummy: THREE.Object3D
+    dummy: THREE.Object3D,
+    shardOpacity = 0
   ) => {
     if (externalTerrainActive) {
       applyOpacityBindings(externalTerrainBindings, terrainOpacity);
@@ -910,19 +1013,23 @@ export function buildAlienLandscape(maxAnisotropy: number): LandscapeHandle {
       outcropMaterial.opacity = terrainOpacity;
       if (terrainMaterial.transparent !== shouldBeTransparent) {
         terrainMaterial.transparent = shouldBeTransparent;
+        terrainMaterial.depthWrite = !shouldBeTransparent;
         terrainMaterial.needsUpdate = true;
       }
       if (outcropMaterial.transparent !== shouldBeTransparent) {
         outcropMaterial.transparent = shouldBeTransparent;
+        outcropMaterial.depthWrite = !shouldBeTransparent;
         outcropMaterial.needsUpdate = true;
       }
     }
 
-    mistMaterial.opacity = terrainOpacity * (0.14 + atmosphereDensity * 0.34);
-    mistPoints.position.x = Math.sin(elapsed * 0.09) * 1.4;
+    mistMaterial.opacity = terrainOpacity * (0.045 + atmosphereDensity * 0.045);
+    mistPoints.position.x = Math.sin(elapsed * 0.07) * 1.1;
 
+    const effectiveShardOpacity = terrainOpacity * shardOpacity;
     if (externalRocksActive) {
-      applyOpacityBindings(externalRockBindings, terrainOpacity);
+      externalRocksRoot.visible = effectiveShardOpacity > 0.01;
+      applyOpacityBindings(externalRockBindings, effectiveShardOpacity);
       for (let i = 0; i < externalRockNodes.length; i++) {
         const node = externalRockNodes[i];
         const sd = shardBaseData[i];
@@ -935,21 +1042,24 @@ export function buildAlienLandscape(maxAnisotropy: number): LandscapeHandle {
         );
       }
     } else {
-      shardMaterial.opacity = terrainOpacity;
-      for (let i = 0; i < shardBaseData.length; i++) {
-        const sd = shardBaseData[i];
-        const bob = Math.sin(elapsed * 0.55 + sd.phase) * 0.38;
-        dummy.position.set(sd.x, sd.y + bob, sd.z);
-        dummy.rotation.set(
-          sd.rotX,
-          sd.rotY + elapsed * 0.06,
-          Math.sin(elapsed * 0.3 + sd.phase) * 0.08
-        );
-        dummy.scale.setScalar(sd.scale);
-        dummy.updateMatrix();
-        shardMesh.setMatrixAt(i, dummy.matrix);
+      shardMesh.visible = effectiveShardOpacity > 0.01;
+      shardMaterial.opacity = effectiveShardOpacity;
+      if (shardMesh.visible) {
+        for (let i = 0; i < shardBaseData.length; i++) {
+          const sd = shardBaseData[i];
+          const bob = Math.sin(elapsed * 0.55 + sd.phase) * 0.38;
+          dummy.position.set(sd.x, sd.y + bob, sd.z);
+          dummy.rotation.set(
+            sd.rotX,
+            sd.rotY + elapsed * 0.06,
+            Math.sin(elapsed * 0.3 + sd.phase) * 0.08
+          );
+          dummy.scale.setScalar(sd.scale);
+          dummy.updateMatrix();
+          shardMesh.setMatrixAt(i, dummy.matrix);
+        }
+        shardMesh.instanceMatrix.needsUpdate = true;
       }
-      shardMesh.instanceMatrix.needsUpdate = true;
     }
   };
 
@@ -1018,19 +1128,19 @@ export function buildSkySun(): SkySunHandle {
   externalRoot.visible = false;
   group.add(externalRoot);
 
-  // Subtle restrained corona glow halo behind sun.glb (never overexposed)
-  const coronaGeo = new THREE.PlaneGeometry(54, 54);
+  // Soft wide atmospheric Mie scattering halo so sun melts naturally behind horizon ridges
+  const coronaGeo = new THREE.PlaneGeometry(115, 115);
   const coronaMat = createHorizonSunMaterial();
-  coronaMat.uniforms.uCoreColor.value.set('#FFF2D6');
-  coronaMat.uniforms.uCoronaColor.value.set('#D47A30');
+  coronaMat.uniforms.uCoreColor.value.set('#FFF5DF');
+  coronaMat.uniforms.uCoronaColor.value.set('#C97732');
   const coronaMesh = new THREE.Mesh(coronaGeo, coronaMat);
   coronaMesh.position.set(0, 0, -2.5);
   group.add(coronaMesh);
 
   // Restrained fallback solar disc until sun.glb resolves
-  const fallbackGeo = new THREE.SphereGeometry(10.5, 32, 24);
+  const fallbackGeo = new THREE.SphereGeometry(7.2, 32, 24);
   const fallbackMat = new THREE.MeshBasicMaterial({
-    color: new THREE.Color('#F5B86E'),
+    color: new THREE.Color('#F5CE93'),
     transparent: true,
     opacity: 0,
   });
@@ -1039,7 +1149,11 @@ export function buildSkySun(): SkySunHandle {
 
   let externalActive = false;
   let externalBindings: OpacityBinding[] = [];
-  const externalCoreMats: THREE.MeshStandardMaterial[] = [];
+  const externalCoreMats: Array<{
+    mat: THREE.MeshStandardMaterial;
+    origColor: THREE.Color;
+    origEmissive: THREE.Color;
+  }> = [];
 
   const attachExternalModel = (record: LoadedAssetRecord) => {
     if (record.status !== 'loaded' || !record.scene) return;
@@ -1050,7 +1164,6 @@ export function buildSkySun(): SkySunHandle {
     fallbackMesh.visible = false;
     externalActive = true;
 
-    // Configure sun.glb core & additive outer plasma shell so it radiates warmly without sky fog washout
     record.scene.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
       if (!mesh.isMesh || !mesh.material) return;
@@ -1062,11 +1175,17 @@ export function buildSkySun(): SkySunHandle {
         if (std.transparent) {
           std.blending = THREE.AdditiveBlending;
           std.depthWrite = false;
-          std.opacity = 0.45;
-          std.emissiveIntensity = 0.95;
+          std.opacity = 0.52;
+          std.emissiveIntensity = 0.85;
         } else {
-          std.emissiveIntensity = 1.15;
-          externalCoreMats.push(std);
+          std.color.set('#FFE7C4');
+          std.emissive.set('#F5BA72');
+          std.emissiveIntensity = 1.65;
+          externalCoreMats.push({
+            mat: std,
+            origColor: std.color.clone(),
+            origEmissive: std.emissive.clone(),
+          });
         }
         std.needsUpdate = true;
       }
@@ -1074,7 +1193,7 @@ export function buildSkySun(): SkySunHandle {
 
     externalBindings = record.opacityBindings.map((b) => {
       if (b.material.transparent) {
-        return { ...b, baseOpacity: 0.45, baseTransparent: true };
+        return { ...b, baseOpacity: 0.18, baseTransparent: true };
       }
       return b;
     });
@@ -1094,22 +1213,44 @@ export function buildSkySun(): SkySunHandle {
     group.position.set(pos.x, pos.y, pos.z);
     group.scale.setScalar(scale);
 
-    const isHorizonFlare = coronaBoost > 1.25;
-    const breathe = 1 + Math.sin(elapsed * 0.7) * 0.025;
-    const flareScale = isHorizonFlare ? breathe * (1 + (coronaBoost - 1) * 2.15) : breathe;
+    const isCh2HorizonFlare = coronaBoost > 1.8 && pos.y < 0;
+    const isCh3AtmoSun = !isCh2HorizonFlare && coronaBoost > 1.25;
+    const breathe = 1 + Math.sin(elapsed * 0.7) * 0.02;
+    const flareScale = isCh2HorizonFlare
+      ? breathe * 1.9
+      : isCh3AtmoSun
+        ? breathe * 1.45
+        : breathe;
     coronaMesh.scale.setScalar(flareScale);
-    coronaMesh.position.z = isHorizonFlare ? 12.0 : -2.5;
-    coronaMat.uniforms.uHorizonStreak.value = isHorizonFlare ? 1.0 : 0.0;
-    coronaMat.uniforms.uCoreColor.value.set(isHorizonFlare ? '#FFFDF6' : '#FFF2D6');
-    coronaMat.uniforms.uCoronaColor.value.set(isHorizonFlare ? '#FFB45E' : '#D47A30');
-    coronaMat.uniforms.uIntensity.value = isHorizonFlare
-      ? opacity * 0.98
-      : opacity * 0.42 * coronaBoost;
+    coronaMesh.position.z = isCh2HorizonFlare ? 12.0 : 6.0;
+    coronaMat.uniforms.uHorizonStreak.value = isCh2HorizonFlare
+      ? 0.45
+      : isCh3AtmoSun
+        ? 0.55
+        : 0.0;
+    coronaMat.uniforms.uCoreColor.value.set(isCh2HorizonFlare ? '#FFF9EB' : '#FFF3DC');
+    coronaMat.uniforms.uCoronaColor.value.set(isCh2HorizonFlare ? '#DF893B' : '#CF7C34');
+    coronaMat.uniforms.uIntensity.value = isCh2HorizonFlare
+      ? opacity * 0.92
+      : isCh3AtmoSun
+        ? opacity * 0.78
+        : opacity * 0.45 * coronaBoost;
 
     if (externalActive) {
       externalRoot.rotation.y = elapsed * 0.022;
+      // Scale sun.glb subtly smaller so coronaMesh smoothly envelopes its silhouette edge
+      externalRoot.scale.setScalar(isCh2HorizonFlare ? 0.46 : 0.72);
       for (let i = 0; i < externalCoreMats.length; i++) {
-        externalCoreMats[i].emissiveIntensity = isHorizonFlare ? 2.8 : 1.15;
+        const entry = externalCoreMats[i];
+        if (isCh2HorizonFlare) {
+          entry.mat.color.set('#FFF8EA');
+          entry.mat.emissive.set('#FFE6BF');
+          entry.mat.emissiveIntensity = 3.2;
+        } else {
+          entry.mat.color.copy(entry.origColor);
+          entry.mat.emissive.copy(entry.origEmissive);
+          entry.mat.emissiveIntensity = 1.45;
+        }
       }
       applyOpacityBindings(externalBindings, opacity);
     } else {
@@ -1142,20 +1283,21 @@ export interface HorizonSunHandle {
   material: THREE.ShaderMaterial;
   hasExternalModel: () => boolean;
   attachExternalModel: (record: LoadedAssetRecord) => void;
-  update: (sunElevation: number, sunIntensity: number) => void;
+  update: (sunPos: { x: number; y: number; z: number }, sunIntensity: number) => void;
   dispose: () => void;
 }
 
 export function buildHorizonSun(): HorizonSunHandle {
   const group = new THREE.Group();
-  const geo = new THREE.PlaneGeometry(82, 82);
+  const geo = new THREE.PlaneGeometry(160, 160);
   const material = createHorizonSunMaterial();
+  material.uniforms.uHorizonStreak.value = 1.0;
+  material.uniforms.uCoreColor.value.set('#FFF4DE');
+  material.uniforms.uCoronaColor.value.set('#D27932');
   const mesh = new THREE.Mesh(geo, material);
   group.add(mesh);
-  group.position.set(0, -6, -96);
+  group.position.set(24, -12, -172);
 
-  // Separate world-anchored container for optional Chapter 06 horizon.glb
-  // so it stays grounded at the horizon while the procedural sun rises above it.
   const externalEnvRoot = new THREE.Group();
   externalEnvRoot.name = 'horizon_external_env';
   externalEnvRoot.visible = false;
@@ -1171,15 +1313,15 @@ export function buildHorizonSun(): HorizonSunHandle {
     externalBindings = record.opacityBindings;
   };
 
-  const update = (sunElevation: number, sunIntensity: number) => {
+  const update = (sunPos: { x: number; y: number; z: number }, sunIntensity: number) => {
     const visible = sunIntensity > 0.01;
     group.visible = visible;
-    group.position.y = sunElevation;
-    material.uniforms.uIntensity.value = sunIntensity / 2.8;
+    group.position.set(sunPos.x, sunPos.y, sunPos.z);
+    material.uniforms.uIntensity.value = THREE.MathUtils.clamp(sunIntensity / 2.45, 0, 1.05);
 
     if (externalActive) {
       externalEnvRoot.visible = visible;
-      const fade = THREE.MathUtils.clamp(sunIntensity / 3.4, 0, 1);
+      const fade = THREE.MathUtils.clamp(sunIntensity / 3.2, 0, 1);
       applyOpacityBindings(externalBindings, fade);
     }
   };
@@ -1226,6 +1368,7 @@ export function buildSpacecraftSystem(): SpacecraftHandle {
   const group = new THREE.Group();
   group.name = 'spacecraft_system';
   group.rotation.order = 'YXZ';
+  group.renderOrder = 4;
   group.visible = false;
 
   const proceduralGroup = new THREE.Group();
@@ -1253,9 +1396,9 @@ export function buildSpacecraftSystem(): SpacecraftHandle {
     opacity: 0,
   });
   const engineGlowMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#8AC8FF'),
-    emissive: new THREE.Color('#4FA2FF'),
-    emissiveIntensity: 1.6,
+    color: new THREE.Color('#FF9E66'),
+    emissive: new THREE.Color('#FF5E1E'),
+    emissiveIntensity: 1.8,
     roughness: 0.3,
     transparent: true,
     opacity: 0,
@@ -1284,7 +1427,7 @@ export function buildSpacecraftSystem(): SpacecraftHandle {
   thrusterR.position.set(0.14, 0, 0.56);
   proceduralGroup.add(thrusterL, thrusterR);
 
-  // Atmospheric cloud layers for Chapter 02 Descent (subtle foreground + mid-level wisps)
+  // Atmospheric cloud layers for Chapter 02 Descent (subtle only during deep dive)
   const sprite = generateParticleSprite();
   const cloudCount = 110;
   const cloudPositions = new Float32Array(cloudCount * 3);
@@ -1313,54 +1456,16 @@ export function buildSpacecraftSystem(): SpacecraftHandle {
   cloudVeil.name = 'descent_cloud_veil';
   cloudVeil.visible = false;
 
-  // Local cool-blue atmospheric bounce from the planet below + warm distant horizon sun rim + aft thruster glow
-  const spacecraftFillLight = new THREE.PointLight('#68B4FF', 0, 14, 1.3);
-  spacecraftFillLight.position.set(-0.4, -2.6, 2.2);
+  // High-contrast orbital lighting on Harbinger hull:
+  // 1) Crisp high-behind-right solar rim light creating razor-sharp white-silver dorsal highlights
+  // 2) Subtle deep-sapphire planetary bounce from below leaving hull flanks in dramatic dark obsidian shadow
+  const spacecraftFillLight = new THREE.PointLight('#0E4EE8', 0, 14, 1.5);
+  spacecraftFillLight.position.set(-0.4, -3.4, 1.4);
   group.add(spacecraftFillLight);
 
-  const spacecraftSunRimLight = new THREE.PointLight('#FFCE96', 0, 18, 1.15);
-  spacecraftSunRimLight.position.set(4.8, 1.6, -5.2);
+  const spacecraftSunRimLight = new THREE.PointLight('#FFF9EE', 0, 34, 0.9);
+  spacecraftSunRimLight.position.set(1.2, 5.8, -3.5);
   group.add(spacecraftSunRimLight);
-
-  const thrusterLight = new THREE.PointLight('#44C4FF', 0, 8, 1.4);
-  thrusterLight.position.set(0, 0.05, 1.95);
-  group.add(thrusterLight);
-
-  // Additive cyan-blue thruster plume flares anchored to the Harbinger stern nozzles once GLB attaches
-  const thrusterFlareGroup = new THREE.Group();
-  thrusterFlareGroup.name = 'spacecraft_thruster_flares';
-  thrusterFlareGroup.visible = false;
-  group.add(thrusterFlareGroup);
-
-  const thrusterSpriteMat = new THREE.SpriteMaterial({
-    map: sprite,
-    color: new THREE.Color('#44C6FF'),
-    transparent: true,
-    opacity: 0,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const thrusterCoreMat = new THREE.SpriteMaterial({
-    map: sprite,
-    color: new THREE.Color('#D6F4FF'),
-    transparent: true,
-    opacity: 0,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const thrusterGlowL = new THREE.Sprite(thrusterSpriteMat);
-  const thrusterGlowR = new THREE.Sprite(thrusterSpriteMat);
-  const thrusterCoreL = new THREE.Sprite(thrusterCoreMat);
-  const thrusterCoreR = new THREE.Sprite(thrusterCoreMat);
-  thrusterGlowL.scale.set(0.95, 0.72, 1);
-  thrusterGlowR.scale.set(0.95, 0.72, 1);
-  thrusterCoreL.scale.set(0.46, 0.34, 1);
-  thrusterCoreR.scale.set(0.46, 0.34, 1);
-  thrusterGlowL.position.set(-0.34, -0.02, 1.82);
-  thrusterGlowR.position.set(0.34, -0.02, 1.82);
-  thrusterCoreL.position.set(-0.34, -0.02, 1.84);
-  thrusterCoreR.position.set(0.34, -0.02, 1.84);
-  thrusterFlareGroup.add(thrusterGlowL, thrusterGlowR, thrusterCoreL, thrusterCoreR);
 
   let externalActive = false;
   let externalBindings: OpacityBinding[] = [];
@@ -1376,55 +1481,29 @@ export function buildSpacecraftSystem(): SpacecraftHandle {
     proceduralGroup.visible = false;
     externalActive = true;
 
-    // Enhance Harbinger thruster & bridge window emissive accents and locate exact stern nozzle bounds
-    group.updateMatrixWorld(true);
-    const invGroup = group.matrixWorld.clone().invert();
-    const engineBox = new THREE.Box3();
-    const tmpBox = new THREE.Box3();
-    let foundEngine = false;
-
+    // Preserve Harbinger dark gunmetal armor & subtle warm amber/red hull engine recesses (no overblown sprite washout)
     record.scene.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
       if (!mesh.isMesh || !mesh.material) return;
+      mesh.renderOrder = 4;
       const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       for (const m of mats) {
         const std = m as THREE.MeshStandardMaterial;
         if (!std) continue;
         if (std.name === 'MainEngineGlow') {
-          std.color.set('#BEEFFF');
-          std.emissive.set('#44C4FF');
-          std.emissiveIntensity = 4.8;
+          std.color.set('#FF9A54');
+          std.emissive.set('#FF4C14');
+          std.emissiveIntensity = 3.0;
           std.needsUpdate = true;
-
-          mesh.geometry.computeBoundingBox();
-          if (mesh.geometry.boundingBox) {
-            tmpBox.copy(mesh.geometry.boundingBox);
-            tmpBox.applyMatrix4(mesh.matrixWorld);
-            tmpBox.applyMatrix4(invGroup);
-            engineBox.union(tmpBox);
-            foundEngine = true;
-          }
+        } else if (std.name === 'redLight') {
+          std.emissiveIntensity = 3.8;
+          std.needsUpdate = true;
         } else if (std.name === 'windows') {
-          std.emissiveIntensity = 1.6;
+          std.emissiveIntensity = 0.9;
           std.needsUpdate = true;
         }
       }
     });
-
-    if (foundEngine && !engineBox.isEmpty()) {
-      const center = new THREE.Vector3();
-      const size = new THREE.Vector3();
-      engineBox.getCenter(center);
-      engineBox.getSize(size);
-      const portOffset = Math.max(0.24, size.x * 0.28);
-      const aftZ = engineBox.max.z + 0.08;
-      thrusterGlowL.position.set(center.x - portOffset, center.y, aftZ);
-      thrusterGlowR.position.set(center.x + portOffset, center.y, aftZ);
-      thrusterCoreL.position.set(center.x - portOffset, center.y, aftZ + 0.03);
-      thrusterCoreR.position.set(center.x + portOffset, center.y, aftZ + 0.03);
-      thrusterLight.position.set(center.x, center.y, aftZ + 0.25);
-    }
-    thrusterFlareGroup.visible = true;
 
     externalBindings = record.opacityBindings;
   };
@@ -1437,24 +1516,15 @@ export function buildSpacecraftSystem(): SpacecraftHandle {
     rot: { x: number; y: number; z: number },
     scale: number
   ) => {
-    const hoverY = Math.sin(elapsed * 1.15) * 0.026;
-    const hoverX = Math.cos(elapsed * 0.75) * 0.02;
-    const microBank = Math.sin(elapsed * 0.9) * 0.022;
+    const hoverY = Math.sin(elapsed * 1.15) * 0.022;
+    const hoverX = Math.cos(elapsed * 0.75) * 0.016;
+    const microBank = Math.sin(elapsed * 0.9) * 0.018;
 
     group.position.set(pos.x + hoverX, pos.y + hoverY, pos.z);
     group.rotation.set(rot.x, rot.y, rot.z + microBank);
     group.scale.setScalar(scale);
-    spacecraftFillLight.intensity = opacity * 8.2;
-    spacecraftSunRimLight.intensity = opacity * 9.5;
-    thrusterLight.intensity = opacity * 4.5;
-
-    const pulse = 0.92 + Math.sin(elapsed * 7.5) * 0.08;
-    thrusterSpriteMat.opacity = opacity * 0.62 * pulse;
-    thrusterCoreMat.opacity = opacity * 0.72 * pulse;
-    thrusterGlowL.scale.set(0.68 * pulse, 0.50 * pulse, 1);
-    thrusterGlowR.scale.set(0.68 * pulse, 0.50 * pulse, 1);
-    thrusterCoreL.scale.set(0.32 * pulse, 0.24 * pulse, 1);
-    thrusterCoreR.scale.set(0.32 * pulse, 0.24 * pulse, 1);
+    spacecraftFillLight.intensity = opacity * 1.1;
+    spacecraftSunRimLight.intensity = opacity * 40.0;
 
     if (externalActive) {
       applyOpacityBindings(externalBindings, opacity);
@@ -1466,7 +1536,7 @@ export function buildSpacecraftSystem(): SpacecraftHandle {
 
     cloudVeil.visible = cloudVeilOpacity > 0.01;
     if (cloudVeil.visible) {
-      cloudVeilMaterial.opacity = cloudVeilOpacity * 0.14;
+      cloudVeilMaterial.opacity = cloudVeilOpacity * 0.025;
       cloudVeil.position.x = Math.sin(elapsed * 0.14) * 0.6;
       cloudVeil.position.y = Math.cos(elapsed * 0.18) * 0.25;
     }
@@ -1481,8 +1551,6 @@ export function buildSpacecraftSystem(): SpacecraftHandle {
     hullMat.dispose();
     canopyMat.dispose();
     engineGlowMat.dispose();
-    thrusterSpriteMat.dispose();
-    thrusterCoreMat.dispose();
     cloudVeilMaterial.dispose();
     sprite.dispose();
   };
@@ -1530,29 +1598,28 @@ interface SkyAsteroidAnchor {
   phase: number;
 }
 
-// Placed physically BEHIND the mountain silhouette range (z <= -86, well behind the z = -66 ridge)
-// across three atmospheric sky depths, framing the distant planet at z = -155 and keeping the
-// Chapter 03 headline and foreground canyon completely unobstructed.
+// Three atmospheric depth layers framing the Ch 03 basalt canyon & low emerging sun at (25, 16.5, -185)
+// without forming a uniform line or blocking the left-aligned chapter headline.
 const SKY_ASTEROID_ANCHORS: readonly SkyAsteroidAnchor[] = [
-  // Closer open-sky depth (z = -86..-96, crisp silhouettes clearly behind the distant mountains)
-  { x: -8.5, y: 26.5, z: -86, scale: 3.3, rotX: 0.4, rotY: 1.1, rotZ: 0.2, spinX: 0.018, spinY: 0.042, spinZ: 0.012, driftAmpX: 0.55, driftAmpY: 0.34, driftFreq: 0.24, phase: 0.0 },
-  { x: 60.0, y: 25.5, z: -90, scale: 3.8, rotX: 1.1, rotY: 0.5, rotZ: -0.3, spinX: -0.022, spinY: 0.036, spinZ: 0.015, driftAmpX: 0.62, driftAmpY: 0.40, driftFreq: 0.21, phase: 1.1 },
-  { x: 48.0, y: 26.0, z: -94, scale: 4.1, rotX: -0.6, rotY: 2.1, rotZ: 0.5, spinX: 0.014, spinY: -0.032, spinZ: 0.019, driftAmpX: 0.58, driftAmpY: 0.35, driftFreq: 0.19, phase: 2.2 },
-  { x: -12.0, y: 36.5, z: -92, scale: 2.5, rotX: 1.3, rotY: 0.4, rotZ: -0.5, spinX: 0.021, spinY: 0.038, spinZ: -0.016, driftAmpX: 0.42, driftAmpY: 0.26, driftFreq: 0.26, phase: 1.7 },
+  // Layer 1: Midground hovering canyon formations flanking the corridor (z = -38..-62)
+  { x: 16.5, y: 12.2, z: -42, scale: 3.1, rotX: 0.4, rotY: 1.1, rotZ: 0.2, spinX: 0.014, spinY: 0.032, spinZ: 0.010, driftAmpX: 0.35, driftAmpY: 0.26, driftFreq: 0.22, phase: 0.0 },
+  { x: -18.5, y: 11.4, z: -46, scale: 2.8, rotX: 1.1, rotY: 0.5, rotZ: -0.3, spinX: -0.016, spinY: 0.028, spinZ: 0.012, driftAmpX: 0.38, driftAmpY: 0.28, driftFreq: 0.20, phase: 1.1 },
+  { x: 25.0, y: 16.8, z: -56, scale: 3.9, rotX: -0.6, rotY: 2.1, rotZ: 0.5, spinX: 0.012, spinY: -0.024, spinZ: 0.014, driftAmpX: 0.42, driftAmpY: 0.32, driftFreq: 0.18, phase: 2.2 },
+  { x: -24.0, y: 15.6, z: -60, scale: 3.4, rotX: 1.3, rotY: 0.4, rotZ: -0.5, spinX: 0.015, spinY: 0.030, spinZ: -0.014, driftAmpX: 0.36, driftAmpY: 0.24, driftFreq: 0.24, phase: 1.7 },
 
-  // Mid sky belt (z = -106..-118, sweeping diagonally across the celestial sky around the sun)
-  { x: 15.0, y: 38.5, z: -108, scale: 2.8, rotX: 0.8, rotY: -0.9, rotZ: 0.4, spinX: 0.012, spinY: 0.029, spinZ: -0.014, driftAmpX: 0.64, driftAmpY: 0.36, driftFreq: 0.18, phase: 3.3 },
-  { x: 16.5, y: 31.5, z: -112, scale: 3.1, rotX: 0.2, rotY: 1.7, rotZ: -0.7, spinX: -0.019, spinY: 0.044, spinZ: 0.011, driftAmpX: 0.48, driftAmpY: 0.30, driftFreq: 0.25, phase: 4.1 },
-  { x: 64.0, y: 33.5, z: -110, scale: 3.5, rotX: -0.3, rotY: 0.8, rotZ: 1.1, spinX: 0.015, spinY: -0.025, spinZ: 0.017, driftAmpX: 0.60, driftAmpY: 0.42, driftFreq: 0.17, phase: 5.2 },
-  { x: 76.0, y: 40.0, z: -116, scale: 2.9, rotX: 0.3, rotY: 2.7, rotZ: -0.4, spinX: 0.013, spinY: 0.026, spinZ: -0.011, driftAmpX: 0.50, driftAmpY: 0.32, driftFreq: 0.19, phase: 5.9 },
-  { x: -1.5, y: 43.0, z: -115, scale: 2.2, rotX: -0.8, rotY: 2.4, rotZ: 0.2, spinX: -0.017, spinY: 0.031, spinZ: 0.013, driftAmpX: 0.38, driftAmpY: 0.24, driftFreq: 0.22, phase: 2.9 },
+  // Layer 2: Upper sky formations sweeping across the distant ridge canopy (z = -76..-102)
+  { x: 7.5, y: 25.5, z: -80, scale: 3.3, rotX: 0.8, rotY: -0.9, rotZ: 0.4, spinX: 0.012, spinY: 0.026, spinZ: -0.012, driftAmpX: 0.48, driftAmpY: 0.30, driftFreq: 0.18, phase: 3.3 },
+  { x: 39.0, y: 24.5, z: -84, scale: 3.8, rotX: 0.2, rotY: 1.7, rotZ: -0.7, spinX: -0.016, spinY: 0.034, spinZ: 0.011, driftAmpX: 0.44, driftAmpY: 0.28, driftFreq: 0.21, phase: 4.1 },
+  { x: -10.5, y: 29.0, z: -90, scale: 2.7, rotX: -0.3, rotY: 0.8, rotZ: 1.1, spinX: 0.015, spinY: -0.025, spinZ: 0.015, driftAmpX: 0.46, driftAmpY: 0.32, driftFreq: 0.17, phase: 5.2 },
+  { x: 52.0, y: 31.5, z: -96, scale: 3.2, rotX: 0.3, rotY: 2.7, rotZ: -0.4, spinX: 0.013, spinY: 0.024, spinZ: -0.011, driftAmpX: 0.40, driftAmpY: 0.26, driftFreq: 0.19, phase: 5.9 },
+  { x: 18.0, y: 35.0, z: -100, scale: 2.3, rotX: -0.8, rotY: 2.4, rotZ: 0.2, spinX: -0.015, spinY: 0.029, spinZ: 0.013, driftAmpX: 0.34, driftAmpY: 0.22, driftFreq: 0.22, phase: 2.9 },
 
-  // Far distant small asteroids framing the distant sun at (40, 40, -155) without blocking its core
-  { x: 18.5, y: 44.0, z: -128, scale: 1.9, rotX: 0.5, rotY: 1.9, rotZ: -0.2, spinX: 0.024, spinY: -0.041, spinZ: 0.018, driftAmpX: 0.42, driftAmpY: 0.28, driftFreq: 0.23, phase: 3.8 },
-  { x: 24.5, y: 42.5, z: -132, scale: 2.1, rotX: 1.6, rotY: 0.3, rotZ: 0.8, spinX: -0.016, spinY: 0.035, spinZ: -0.012, driftAmpX: 0.36, driftAmpY: 0.22, driftFreq: 0.27, phase: 4.7 },
-  { x: 52.0, y: 48.0, z: -135, scale: 1.7, rotX: -1.1, rotY: 1.2, rotZ: -0.6, spinX: 0.014, spinY: 0.028, spinZ: 0.020, driftAmpX: 0.45, driftAmpY: 0.28, driftFreq: 0.20, phase: 0.6 },
-  { x: 66.0, y: 48.5, z: -138, scale: 1.8, rotX: 0.9, rotY: -1.4, rotZ: 0.3, spinX: -0.020, spinY: -0.033, spinZ: 0.015, driftAmpX: 0.34, driftAmpY: 0.21, driftFreq: 0.28, phase: 2.5 },
-  { x: 26.0, y: 53.0, z: -136, scale: 1.5, rotX: -0.5, rotY: 0.6, rotZ: 0.9, spinX: -0.015, spinY: 0.039, spinZ: 0.014, driftAmpX: 0.40, driftAmpY: 0.24, driftFreq: 0.24, phase: 3.1 },
+  // Layer 3: Far atmospheric silhouettes framing the distant sun pass without covering its core (z = -114..-138)
+  { x: -2.0, y: 36.0, z: -116, scale: 2.2, rotX: 0.5, rotY: 1.9, rotZ: -0.2, spinX: 0.018, spinY: -0.032, spinZ: 0.014, driftAmpX: 0.36, driftAmpY: 0.24, driftFreq: 0.23, phase: 3.8 },
+  { x: 38.0, y: 34.0, z: -120, scale: 2.4, rotX: 1.6, rotY: 0.3, rotZ: 0.8, spinX: -0.014, spinY: 0.028, spinZ: -0.012, driftAmpX: 0.32, driftAmpY: 0.20, driftFreq: 0.25, phase: 4.7 },
+  { x: 58.0, y: 39.5, z: -128, scale: 2.0, rotX: -1.1, rotY: 1.2, rotZ: -0.6, spinX: 0.014, spinY: 0.026, spinZ: 0.016, driftAmpX: 0.38, driftAmpY: 0.24, driftFreq: 0.20, phase: 0.6 },
+  { x: 11.5, y: 42.5, z: -134, scale: 1.8, rotX: 0.9, rotY: -1.4, rotZ: 0.3, spinX: -0.018, spinY: -0.030, spinZ: 0.015, driftAmpX: 0.30, driftAmpY: 0.19, driftFreq: 0.26, phase: 2.5 },
+  { x: 29.0, y: 44.5, z: -138, scale: 1.7, rotX: -0.5, rotY: 0.6, rotZ: 0.9, spinX: -0.015, spinY: 0.034, spinZ: 0.014, driftAmpX: 0.34, driftAmpY: 0.22, driftFreq: 0.24, phase: 3.1 },
 ];
 
 export function buildAsteroidField(): AsteroidFieldHandle {
@@ -1622,6 +1689,15 @@ export function buildAsteroidField(): AsteroidFieldHandle {
         box.getSize(size);
       }
       const maxDim = Math.max(size.x, size.y, size.z, 0.001);
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const m of mats) {
+        const std = m as THREE.MeshStandardMaterial;
+        if (std) {
+          std.fog = true;
+          if ('envMapIntensity' in std) std.envMapIntensity = 0.14;
+          if (typeof std.roughness === 'number') std.roughness = Math.max(std.roughness, 0.78);
+        }
+      }
       templates.push({
         geometry: mesh.geometry,
         material: mesh.material,

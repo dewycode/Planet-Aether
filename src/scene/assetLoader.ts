@@ -1,6 +1,10 @@
 import * as THREE from 'three';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
-import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js';
+import {
+  GLTFLoader,
+  type GLTF,
+  type GLTFParser,
+} from 'three/addons/loaders/GLTFLoader.js';
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import {
@@ -13,6 +17,11 @@ import {
   isGlbMagicHeader,
   MODEL_BASE_PATH,
 } from '../config/assets';
+import {
+  createAsyncConcurrencyLimiter,
+  detectImageMimeType,
+  sanitizeCorruptGlbImagesInMemory,
+} from './glbTextureUtils';
 
 export type AssetLoadStatus =
   | 'idle'
@@ -65,7 +74,11 @@ export function disposeMaterialResources(material: THREE.Material): void {
   for (const key of TEXTURE_KEYS) {
     const tex = matRecord[key];
     if (tex && tex instanceof THREE.Texture) {
+      const img = tex.image as { close?: () => void } | undefined;
       tex.dispose();
+      if (img && typeof img.close === 'function') {
+        img.close();
+      }
     }
   }
   material.dispose();
@@ -270,172 +283,91 @@ export function prepareExternalModel(
   return { wrapper, bounds };
 }
 
-const BLACK_PNG_1X1 = new Uint8Array([
-  137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0,
-  0, 0, 1, 8, 2, 0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120,
-  156, 99, 96, 96, 96, 0, 0, 0, 4, 0, 1, 246, 23, 56, 85, 0, 0, 0, 0, 73, 69,
-  78, 68, 174, 66, 96, 130,
-]);
-
-const NEUTRAL_MR_AO_PNG_1X1 = new Uint8Array([
-  137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0,
-  0, 0, 1, 8, 2, 0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120,
-  156, 99, 248, 63, 243, 63, 0, 5, 50, 2, 152, 140, 141, 192, 178, 0, 0, 0, 0,
-  73, 69, 78, 68, 174, 66, 96, 130,
-]);
-
-function hasValidImageData(bytes: Uint8Array, offset: number, length: number): boolean {
-  if (length < 12 || offset + length > bytes.length) return false;
-  const b0 = bytes[offset];
-  const b1 = bytes[offset + 1];
-  const b2 = bytes[offset + 2];
-  const b3 = bytes[offset + 3];
-  const isPng = b0 === 0x89 && b1 === 0x50 && b2 === 0x4e && b3 === 0x47;
-  if (isPng) {
-    // Verify the PNG actually ends with a valid IEND trailer within the last 64 bytes
-    const scanStart = Math.max(offset + 8, offset + length - 64);
-    const end = offset + length - 8;
-    for (let i = scanStart; i <= end; i++) {
-      if (
-        bytes[i] === 0x49 &&
-        bytes[i + 1] === 0x45 &&
-        bytes[i + 2] === 0x4e &&
-        bytes[i + 3] === 0x44 &&
-        bytes[i + 4] === 0xae &&
-        bytes[i + 5] === 0x42 &&
-        bytes[i + 6] === 0x60 &&
-        bytes[i + 7] === 0x82
-      ) {
-        return true;
-      }
+function decodeBlobViaDataUrlImage(blob: Blob): Promise<THREE.Texture> {
+  return new Promise<THREE.Texture>((resolve, reject) => {
+    if (typeof FileReader === 'undefined' || typeof Image === 'undefined') {
+      reject(new Error('Image decoding unavailable'));
+      return;
     }
-    return false;
-  }
-  const isJpg = b0 === 0xff && b1 === 0xd8 && b2 === 0xff;
-  const isWebp = b0 === 0x52 && b1 === 0x49 && b2 === 0x46 && b3 === 0x46;
-  return isJpg || isWebp;
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('FileReader failed'));
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!dataUrl) {
+        reject(new Error('Empty data URL'));
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        const tex = new THREE.Texture(img);
+        tex.needsUpdate = true;
+        resolve(tex);
+      };
+      img.onerror = () => reject(new Error('HTMLImageElement failed'));
+      img.src = dataUrl;
+    };
+    reader.readAsDataURL(blob);
+  });
 }
 
-/**
- * Replaces any corrupted or truncated embedded image bufferView in memory with a valid 1x1 PNG
- * so Three.js GLTFLoader never fails blob decoding or renders broken textures.
- */
-function sanitizeCorruptGlbImagesInMemory(buffer: ArrayBuffer): ArrayBuffer {
-  if (buffer.byteLength < 28) return buffer;
-  const view = new DataView(buffer);
-  if (view.getUint32(0, true) !== 0x46546c67) return buffer;
+async function decodeEmbeddedBufferViewToTexture(
+  bufferView: ArrayBuffer | ArrayBufferView,
+  declaredMime?: string
+): Promise<{ texture: THREE.Texture; mimeType: string }> {
+  const viewBytes =
+    bufferView instanceof ArrayBuffer
+      ? new Uint8Array(bufferView)
+      : new Uint8Array(bufferView.buffer, bufferView.byteOffset, bufferView.byteLength);
+  // Copy into a standalone Uint8Array backed by a clean ArrayBuffer for Blob compatibility
+  const bytesCopy = new Uint8Array(viewBytes);
+  const mimeType = detectImageMimeType(bytesCopy, declaredMime);
+  const blob = new Blob([bytesCopy], { type: mimeType });
 
-  const jsonChunkLen = view.getUint32(12, true);
-  const jsonChunkType = view.getUint32(16, true);
-  if (jsonChunkType !== 0x4e4f534a || 20 + jsonChunkLen + 8 > buffer.byteLength) {
-    return buffer;
+  if (typeof createImageBitmap === 'function') {
+    const attempts: Array<ImageBitmapOptions | undefined> = [
+      { premultiplyAlpha: 'none', colorSpaceConversion: 'none' },
+      undefined,
+      { premultiplyAlpha: 'none', colorSpaceConversion: 'none', resizeWidth: 1024, resizeQuality: 'high' },
+    ];
+    for (const opts of attempts) {
+      try {
+        const bitmap = opts
+          ? await createImageBitmap(blob, opts)
+          : await createImageBitmap(blob);
+        const tex = new THREE.Texture(bitmap);
+        tex.needsUpdate = true;
+        return { texture: tex, mimeType };
+      } catch {
+        // Continue to next decode tier
+      }
+    }
   }
 
-  const binHeaderOffset = 20 + jsonChunkLen;
-  const binChunkLen = view.getUint32(binHeaderOffset, true);
-  const binChunkType = view.getUint32(binHeaderOffset + 4, true);
-  if (binChunkType !== 0x004e4942) return buffer;
-
-  const binOffset = binHeaderOffset + 8;
-  const binBytes = new Uint8Array(buffer, binOffset, Math.min(binChunkLen, buffer.byteLength - binOffset));
-
-  let gltfJson: {
-    images?: Array<{ bufferView?: number; mimeType?: string }>;
-    textures?: Array<{ source?: number }>;
-    materials?: Array<{
-      occlusionTexture?: { index?: number };
-      pbrMetallicRoughness?: { metallicRoughnessTexture?: { index?: number } };
-    }>;
-    bufferViews?: Array<{ byteOffset?: number; byteLength?: number }>;
-  };
   try {
-    const jsonText = new TextDecoder('utf-8').decode(
-      new Uint8Array(buffer, 20, jsonChunkLen)
-    );
-    gltfJson = JSON.parse(jsonText);
+    const tex = await decodeBlobViaDataUrlImage(blob);
+    return { texture: tex, mimeType };
   } catch {
-    return buffer;
+    // Final safe fallback so GLTFLoader never emits "Couldn't load texture blob:..."
+    const fallback = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1, THREE.RGBAFormat);
+    fallback.needsUpdate = true;
+    return { texture: fallback, mimeType };
   }
-
-  if (!Array.isArray(gltfJson.images) || !Array.isArray(gltfJson.bufferViews)) {
-    return buffer;
-  }
-
-  // Track which image indices are used as occlusion / metallicRoughness maps
-  const mrAoImageIndices = new Set<number>();
-  const textures = gltfJson.textures ?? [];
-  for (const mat of gltfJson.materials ?? []) {
-    const mrTexIdx = mat.pbrMetallicRoughness?.metallicRoughnessTexture?.index;
-    const occTexIdx = mat.occlusionTexture?.index;
-    if (typeof mrTexIdx === 'number' && typeof textures[mrTexIdx]?.source === 'number') {
-      mrAoImageIndices.add(textures[mrTexIdx].source);
-    }
-    if (typeof occTexIdx === 'number' && typeof textures[occTexIdx]?.source === 'number') {
-      mrAoImageIndices.add(textures[occTexIdx].source);
-    }
-  }
-
-  const replacements: Array<{ bvIdx: number; payload: Uint8Array }> = [];
-  for (let imgIdx = 0; imgIdx < gltfJson.images.length; imgIdx++) {
-    const img = gltfJson.images[imgIdx];
-    if (typeof img.bufferView !== 'number') continue;
-    const bv = gltfJson.bufferViews[img.bufferView];
-    if (!bv || typeof bv.byteLength !== 'number') continue;
-    const off = bv.byteOffset ?? 0;
-    const payload = mrAoImageIndices.has(imgIdx) ? NEUTRAL_MR_AO_PNG_1X1 : BLACK_PNG_1X1;
-    if (!hasValidImageData(binBytes, off, bv.byteLength) && bv.byteLength >= payload.length) {
-      replacements.push({ bvIdx: img.bufferView, payload });
-      bv.byteLength = payload.length;
-      img.mimeType = 'image/png';
-    }
-  }
-
-  if (replacements.length === 0) return buffer;
-
-  const encodedJson = new TextEncoder().encode(JSON.stringify(gltfJson));
-  const paddedJsonLen = (encodedJson.length + 3) & ~3;
-  const totalLength = 12 + 8 + paddedJsonLen + 8 + binBytes.length;
-
-  const out = new ArrayBuffer(totalLength);
-  const outView = new DataView(out);
-  const outBytes = new Uint8Array(out);
-
-  outView.setUint32(0, 0x46546c67, true);
-  outView.setUint32(4, view.getUint32(4, true), true);
-  outView.setUint32(8, totalLength, true);
-
-  outView.setUint32(12, paddedJsonLen, true);
-  outView.setUint32(16, 0x4e4f534a, true);
-  outBytes.set(encodedJson, 20);
-  for (let i = encodedJson.length; i < paddedJsonLen; i++) {
-    outBytes[20 + i] = 0x20;
-  }
-
-  const outBinHeader = 20 + paddedJsonLen;
-  outView.setUint32(outBinHeader, binBytes.length, true);
-  outView.setUint32(outBinHeader + 4, 0x004e4942, true);
-  outBytes.set(binBytes, outBinHeader + 8);
-
-  for (const rep of replacements) {
-    const bv = gltfJson.bufferViews[rep.bvIdx];
-    const off = bv?.byteOffset ?? 0;
-    outBytes.set(rep.payload, outBinHeader + 8 + off);
-  }
-
-  return out;
 }
 
 /**
  * Reusable central GLB asset manager.
  * - Single-flight deduplication (never loads the same GLB twice)
+ * - Direct in-memory Blob texture decoding (eliminates blob: URL fetch failures & concurrent OOM spikes)
  * - Graceful missing-file & HTML-fallback detection (zero crash, automatic procedural fallback)
  * - Streaming progress tracking when Content-Length is available
  * - Clean resource disposal on unmount
  */
 export class AetherAssetManager {
+  private readonly loadingManager: THREE.LoadingManager;
   private readonly gltfLoader: GLTFLoader;
   private readonly dracoLoader: DRACOLoader;
   private readonly ktx2Loader: KTX2Loader | null = null;
+  private readonly decodeLimiter = createAsyncConcurrencyLimiter(2);
   private readonly records = new Map<AssetSlotId, LoadedAssetRecord>();
   private readonly inFlight = new Map<AssetSlotId, Promise<LoadedAssetRecord>>();
   private readonly listeners = new Set<(snap: AssetProgressSnapshot) => void>();
@@ -450,11 +382,62 @@ export class AetherAssetManager {
   ) {
     this.maxAnisotropy = maxAnisotropy;
     this.isSoftwareGl = isSoftwareGl;
-    this.gltfLoader = new GLTFLoader();
+    this.loadingManager = new THREE.LoadingManager();
+    this.gltfLoader = new GLTFLoader(this.loadingManager);
     this.gltfLoader.setResourcePath(`${MODEL_BASE_PATH}/`);
 
+    // Decode embedded bufferView images directly in memory without creating/fetching blob: URLs
+    const decodeLimiter = this.decodeLimiter;
+    this.gltfLoader.register((parser: GLTFParser) => ({
+      name: 'AetherDirectEmbeddedTextureLoader',
+      beforeRoot: () => {
+        const origLoadImageSource = parser.loadImageSource.bind(parser);
+        const parserAny = parser as unknown as {
+          sourceCache: Record<number, Promise<THREE.Texture> | undefined>;
+        };
+        parser.loadImageSource = (sourceIndex: number, loader: THREE.Loader) => {
+          const cached = parserAny.sourceCache[sourceIndex];
+          if (cached !== undefined) {
+            return cached.then((texture) => texture.clone());
+          }
+          const sourceDef = parser.json?.images?.[sourceIndex] as
+            | {
+                bufferView?: number;
+                uri?: string;
+                mimeType?: string;
+                extras?: unknown;
+              }
+            | undefined;
+          const isKtx2 = Boolean((loader as { isKTX2Loader?: boolean })?.isKTX2Loader);
+          if (!sourceDef || isKtx2 || sourceDef.bufferView === undefined) {
+            return origLoadImageSource(sourceIndex, loader);
+          }
+
+          const bvIndex = sourceDef.bufferView;
+          const promise = parser
+            .getDependency('bufferView', bvIndex)
+            .then((bufferView: ArrayBuffer | ArrayBufferView) =>
+              decodeLimiter.run(() =>
+                decodeEmbeddedBufferViewToTexture(bufferView, sourceDef.mimeType)
+              )
+            )
+            .then(({ texture, mimeType }) => {
+              if (sourceDef.extras !== undefined && typeof sourceDef.extras === 'object') {
+                Object.assign(texture.userData, sourceDef.extras);
+              }
+              texture.userData.mimeType = mimeType;
+              return texture;
+            });
+
+          parserAny.sourceCache[sourceIndex] = promise;
+          return promise;
+        };
+        return null;
+      },
+    }));
+
     // Local Draco WASM/JS decoder (bundled in public/assets/decoders/draco/)
-    this.dracoLoader = new DRACOLoader();
+    this.dracoLoader = new DRACOLoader(this.loadingManager);
     this.dracoLoader.setDecoderPath('/assets/decoders/draco/');
     this.dracoLoader.preload();
     this.gltfLoader.setDRACOLoader(this.dracoLoader);
@@ -464,7 +447,7 @@ export class AetherAssetManager {
 
     // Local KTX2 Basis transcoder for KHR_texture_basisu
     if (renderer) {
-      this.ktx2Loader = new KTX2Loader();
+      this.ktx2Loader = new KTX2Loader(this.loadingManager);
       this.ktx2Loader.setTranscoderPath('/assets/decoders/basis/');
       this.ktx2Loader.detectSupport(renderer);
       this.gltfLoader.setKTX2Loader(this.ktx2Loader);

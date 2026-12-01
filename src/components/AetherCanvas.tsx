@@ -45,6 +45,7 @@ const _lookAt = new THREE.Vector3();
 const _skyCol = new THREE.Color();
 const _keyCol = new THREE.Color();
 const _rimCol = new THREE.Color();
+const _scatterDir = new THREE.Vector3();
 const _dummy = new THREE.Object3D();
 
 export function AetherCanvas({
@@ -151,22 +152,23 @@ export function AetherCanvas({
     pmremGenerator.dispose();
 
     // 3. Warm / Cool 3-Point Lighting Rig (<= 1 shadow caster)
-    const hemiLight = new THREE.HemisphereLight('#7DA2C8', '#141922', 0.45);
+    const hemiLight = new THREE.HemisphereLight('#7292B6', '#070A0F', 0.45);
     scene.add(hemiLight);
 
     const keyLight = new THREE.DirectionalLight('#DCE6F2', 2.1);
     keyLight.position.set(16, 14, 18);
+    scene.add(keyLight.target);
     if (!isSoftwareGl) {
       keyLight.castShadow = true;
       keyLight.shadow.mapSize.set(1024, 1024);
       keyLight.shadow.camera.near = 1;
-      keyLight.shadow.camera.far = 75;
-      keyLight.shadow.camera.left = -22;
-      keyLight.shadow.camera.right = 22;
-      keyLight.shadow.camera.top = 22;
-      keyLight.shadow.camera.bottom = -22;
+      keyLight.shadow.camera.far = 95;
+      keyLight.shadow.camera.left = -26;
+      keyLight.shadow.camera.right = 26;
+      keyLight.shadow.camera.top = 26;
+      keyLight.shadow.camera.bottom = -26;
       keyLight.shadow.bias = -0.0005;
-      keyLight.shadow.normalBias = 0.02;
+      keyLight.shadow.normalBias = 0.025;
     }
     scene.add(keyLight);
 
@@ -193,7 +195,7 @@ export function AetherCanvas({
     scene.add(planet.stars);
     scene.add(planet.group);
 
-    const landscape = buildAlienLandscape(maxAnisotropy);
+    const landscape = buildAlienLandscape(maxAnisotropy, compactDevice);
     scene.add(landscape.group);
 
     const spacecraft = buildSpacecraftSystem();
@@ -244,7 +246,7 @@ export function AetherCanvas({
       } else if (record.slotId === 'sun') {
         skySun.attachExternalModel(record);
       } else if (record.slotId === 'terrainTexture') {
-        landscape.attachTerrainTextures(record);
+        landscape.attachTerrainTextures(record, artifact.daisMaterial);
       } else if (record.slotId === 'landscape') {
         landscape.attachExternalTerrain(record);
       } else if (record.slotId === 'floatingRocks') {
@@ -409,7 +411,7 @@ export function AetherCanvas({
 
       // Exponentially damp scroll progress, pointer, and activation
       const dampSpeed = reducedMotionRef.current ? 24 : 7.5;
-      if (isSoftwareGl && Math.abs(scrollProgressRef.current - smoothProgress) > 0.14) {
+      if (isSoftwareGl && Math.abs(scrollProgressRef.current - smoothProgress) > 0.05) {
         smoothProgress = scrollProgressRef.current;
       } else {
         smoothProgress = THREE.MathUtils.damp(
@@ -477,6 +479,12 @@ export function AetherCanvas({
       hemiLight.intensity = rig.ambientIntensity;
       keyLight.intensity = rig.keyLightIntensity;
       keyLight.position.set(rig.keyLightPos.x, rig.keyLightPos.y, rig.keyLightPos.z);
+      keyLight.target.position.set(
+        rig.keyLightTarget.x,
+        rig.keyLightTarget.y,
+        rig.keyLightTarget.z
+      );
+      keyLight.target.updateMatrixWorld();
       _keyCol.setRGB(rig.keyLightColor[0], rig.keyLightColor[1], rig.keyLightColor[2]);
       keyLight.color.copy(_keyCol);
       rimLight.intensity = rig.rimLightIntensity;
@@ -493,25 +501,30 @@ export function AetherCanvas({
         assetManager.updateMixers(dt);
       }
 
-      // Smooth controlled fade-in once planet.glb (or explicit fallback) has resolved
+      // Ensure planet.glb renders 100% opaque immediately once resolved so skybox never bleeds through
       if (planetAssetResolved && planetRevealBlend < 1) {
-        if (reducedMotionRef.current) {
-          planetRevealBlend = 1;
-        } else {
-          planetRevealBlend = THREE.MathUtils.damp(planetRevealBlend, 1, 5.2, dt);
-          if (planetRevealBlend > 0.992) planetRevealBlend = 1;
-        }
+        planetRevealBlend = 1;
       }
 
-      // Deep-space skybox backdrop behind Ch 01-03 celestial elements & Ch 03 terrain
-      skybox.update(
-        _camPos,
-        elapsed,
-        rig.skyboxOpacity,
-        rig.atmosphereDensity,
-        rig.terrainOpacity,
-        _skyCol
+      // Unified procedural celestial & atmospheric sky dome
+      _scatterDir.set(
+        rig.skyScatterDir.x - _camPos.x,
+        rig.skyScatterDir.y - _camPos.y,
+        rig.skyScatterDir.z - _camPos.z
       );
+      skybox.update({
+        cameraPos: _camPos,
+        scrollProgress: smoothProgress,
+        skyColor: _skyCol,
+        horizonGlow: rig.horizonGlow,
+        atmosphereDensity: rig.atmosphereDensity,
+        terrainOpacity: rig.terrainOpacity,
+        sunDir: _scatterDir,
+        sunScatterStrength: rig.skyScatterStrength,
+      });
+
+      // Keep distant star sphere anchored around camera optical infinity
+      planet.stars.position.copy(_camPos);
 
       // Planet System & Chapter 01 Orbital Asteroid Belt
       const effectivePlanetOpacity = rig.planetOpacity * planetRevealBlend;
@@ -571,7 +584,8 @@ export function AetherCanvas({
           elapsed,
           rig.terrainOpacity,
           rig.atmosphereDensity,
-          _dummy
+          _dummy,
+          rig.asteroidsOpacity
         );
       }
 
@@ -620,7 +634,14 @@ export function AetherCanvas({
       }
 
       // Chapter 06 Horizon Sun & Optional Environment
-      horizonSun.update(rig.sunElevation, rig.sunIntensity);
+      horizonSun.update(rig.horizonSunPos, rig.sunIntensity);
+      if (horizonSun.group.visible) {
+        horizonSun.group.lookAt(
+          camera.position.x,
+          horizonSun.group.position.y,
+          camera.position.z
+        );
+      }
 
       renderer.render(scene, camera);
 

@@ -3,11 +3,10 @@ import * as THREE from 'three';
 export function createAtmosphereMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
-      // Aligned with restored upper-right three-quarter directional starlight (14.5, 8.2, -1.4)
       uSunDir: { value: new THREE.Vector3(14.5, 8.2, -1.4).normalize() },
       uCoolColor: { value: new THREE.Color('#6FA8E8') },
       uRimHighlight: { value: new THREE.Color('#EAF4FF') },
-      uWarmHorizon: { value: new THREE.Color('#F6BD7A') },
+      uWarmHorizon: { value: new THREE.Color('#E8A660') },
       uHorizonGlow: { value: 0.0 },
       uOpacity: { value: 1.0 },
     },
@@ -35,23 +34,36 @@ export function createAtmosphereMaterial(): THREE.ShaderMaterial {
 
       void main() {
         vec3 viewDir = normalize(cameraPosition - vWorldPos);
-        // Tight BackSide shell (3.31 vs 3.20 planet radius): dot(N, -V) peaks ~0.256 at the limb
+        // BackSide atmospheric shell: dot(N, -V) increases inward from the geometric outer silhouette
         float ndv = clamp(dot(vNormalWorld, -viewDir), 0.0, 1.0);
-        float outerGlow = pow(clamp(ndv / (0.265 + uHorizonGlow * 0.06), 0.0, 1.0), 3.1 - uHorizonGlow * 0.55);
+        float shellSpan = 0.255 + uHorizonGlow * 0.095;
+        float tNorm = clamp(ndv / shellSpan, 0.0, 1.0);
+        // Wide smooth outer feather eliminates any hard neon outline on the outer sphere boundary
+        float outerFeather = smoothstep(0.0, 0.40, tNorm);
+        float outerGlow = pow(tNorm, 2.8 - uHorizonGlow * 0.75) * outerFeather;
 
         float sunFacing = dot(vNormalWorld, uSunDir);
         float litArc = smoothstep(-0.22 - uHorizonGlow * 0.14, 0.58, sunFacing);
         float brightRim = smoothstep(0.24, 0.88, sunFacing);
 
-        vec3 coolRim = mix(uCoolColor * 0.26, vec3(0.32, 0.64, 1.0) * (1.12 + uHorizonGlow * 0.42), litArc);
-        // Add subtle continuous orbital blue veil across the upper limb even near terminator
-        vec3 horizonScattering = vec3(0.30, 0.62, 1.0) * uHorizonGlow * 0.38;
-        vec3 color = mix(coolRim, uRimHighlight, brightRim * 0.68) + horizonScattering;
-        color = mix(color, uWarmHorizon, brightRim * uHorizonGlow * 0.46);
+        vec3 ch1Rim = mix(uCoolColor * 0.22, uCoolColor * 1.02, litArc);
+        ch1Rim = mix(ch1Rim, uRimHighlight, brightRim * 0.58);
 
-        float baseGain = 0.36 + uHorizonGlow * 0.56;
-        float arcEnvelope = mix(0.07 + 0.93 * litArc, 0.34 + 0.66 * litArc, uHorizonGlow);
-        float alpha = outerGlow * arcEnvelope * baseGain * uOpacity;
+        // Ch 02 deep cobalt-sapphire atmospheric scatter blending softly into warm solar horizon scatter
+        float horizonWrap = smoothstep(-0.75, 0.35, vNormalWorld.y);
+        vec3 deepSapphire = vec3(0.025, 0.14, 0.68);
+        vec3 vividCerulean = vec3(0.11, 0.44, 0.92);
+        vec3 softLimb = vec3(0.42, 0.72, 0.98);
+        vec3 ch2Rim = mix(deepSapphire, vividCerulean, smoothstep(0.12, 0.68, outerGlow));
+        ch2Rim = mix(ch2Rim, softLimb, pow(outerGlow, 2.2) * 0.44);
+        // Forward-scattered golden-amber warmth on the horizon arc closest to the distant sun
+        float solarWarmArc = pow(clamp(sunFacing * 0.5 + 0.5, 0.0, 1.0), 3.4) * brightRim;
+        ch2Rim = mix(ch2Rim, uWarmHorizon, solarWarmArc * 0.38);
+
+        vec3 color = mix(ch1Rim, ch2Rim, uHorizonGlow);
+        float ch1Alpha = outerGlow * (0.07 + 0.93 * litArc) * 0.38;
+        float ch2Alpha = pow(outerGlow, 1.15) * (0.32 + 0.68 * horizonWrap) * 0.88;
+        float alpha = mix(ch1Alpha, ch2Alpha, uHorizonGlow) * uOpacity;
         gl_FragColor = vec4(color, clamp(alpha, 0.0, 0.92));
       }
     `,
@@ -68,7 +80,7 @@ export function createAtmosphereLimbMaterial(): THREE.ShaderMaterial {
       uSunDir: { value: new THREE.Vector3(14.5, 8.2, -1.4).normalize() },
       uCoolColor: { value: new THREE.Color('#6FA8E8') },
       uRimHighlight: { value: new THREE.Color('#EAF4FF') },
-      uWarmHorizon: { value: new THREE.Color('#F6BD7A') },
+      uWarmHorizon: { value: new THREE.Color('#E8A660') },
       uHorizonGlow: { value: 0.0 },
       uOpacity: { value: 1.0 },
     },
@@ -96,20 +108,32 @@ export function createAtmosphereLimbMaterial(): THREE.ShaderMaterial {
 
       void main() {
         vec3 viewDir = normalize(cameraPosition - vWorldPos);
-        float fresnel = pow(1.0 - clamp(dot(vNormalWorld, viewDir), 0.0, 1.0), 5.2 - uHorizonGlow * 1.85);
+        float ndv = clamp(dot(vNormalWorld, viewDir), 0.0, 1.0);
+        // Wide inner feather blends limb scatter gently into the planet cloud deck with zero crisp edge line
+        float edgeFeather = smoothstep(0.0, 0.42, ndv);
+        float fresnelCh1 = pow(1.0 - ndv, 4.6) * edgeFeather;
+        float fresnelCh2 = pow(1.0 - ndv, 2.8) * edgeFeather;
+        float fresnel = mix(fresnelCh1, fresnelCh2, uHorizonGlow);
 
         float sunFacing = dot(vNormalWorld, uSunDir);
-        float litArc = smoothstep(-0.22 - uHorizonGlow * 0.25, 0.58, sunFacing);
+        float litArc = smoothstep(-0.22, 0.60, sunFacing);
         float brightRim = smoothstep(0.24, 0.88, sunFacing);
 
-        vec3 coolScatter = mix(uCoolColor * 0.28, vec3(0.32, 0.65, 1.0) * (1.0 + uHorizonGlow * 0.45), litArc);
-        vec3 color = mix(coolScatter, uRimHighlight, brightRim * 0.62);
-        color = mix(color, uWarmHorizon, brightRim * uHorizonGlow * 0.36);
+        vec3 ch1Scatter = mix(uCoolColor * 0.24, uCoolColor * 0.92, litArc);
+        ch1Scatter = mix(ch1Scatter, uRimHighlight, brightRim * 0.55);
 
-        float baseGain = 0.22 + uHorizonGlow * 0.48;
-        float arcEnvelope = mix(0.06 + 0.94 * litArc, 0.36 + 0.64 * litArc, uHorizonGlow);
-        float alpha = fresnel * arcEnvelope * baseGain * uOpacity;
-        gl_FragColor = vec4(color, clamp(alpha, 0.0, 0.88));
+        float upperArc = smoothstep(-0.08, 0.62, vNormalWorld.y);
+        vec3 deepCobalt = vec3(0.02, 0.14, 0.65);
+        vec3 brightAzure = vec3(0.14, 0.50, 0.96);
+        vec3 ch2Scatter = mix(deepCobalt, brightAzure, smoothstep(0.16, 0.80, fresnel));
+        float solarWarmArc = pow(clamp(sunFacing * 0.5 + 0.5, 0.0, 1.0), 3.0) * brightRim;
+        ch2Scatter = mix(ch2Scatter, uWarmHorizon, solarWarmArc * 0.34);
+
+        vec3 color = mix(ch1Scatter, ch2Scatter, uHorizonGlow);
+        float ch1Alpha = fresnel * (0.06 + 0.94 * litArc) * 0.26;
+        float ch2Alpha = fresnel * (0.14 + 0.86 * upperArc) * 0.58;
+        float alpha = mix(ch1Alpha, ch2Alpha, uHorizonGlow) * uOpacity;
+        gl_FragColor = vec4(color, clamp(alpha, 0.0, 0.82));
       }
     `,
     side: THREE.FrontSide,
@@ -125,8 +149,8 @@ export function createArtifactPulseMaterial(): THREE.ShaderMaterial {
       uTime: { value: 0 },
       uActivation: { value: 0 },
       uOpacity: { value: 1 },
-      uBaseColor: { value: new THREE.Color('#6F96BE') },
-      uActiveColor: { value: new THREE.Color('#E39645') },
+      uBaseColor: { value: new THREE.Color('#516F91') },
+      uActiveColor: { value: new THREE.Color('#DF8D3A') },
     },
     vertexShader: `
       varying vec2 vUv;
@@ -148,15 +172,15 @@ export function createArtifactPulseMaterial(): THREE.ShaderMaterial {
         vec2 centered = vUv - 0.5;
         float dist = length(centered) * 2.0;
 
-        float ring1 = smoothstep(0.06, 0.0, abs(dist - fract(uTime * 0.35)));
-        float ring2 = smoothstep(0.05, 0.0, abs(dist - fract(uTime * 0.35 + 0.5)));
-        float staticRing = smoothstep(0.035, 0.0, abs(dist - 0.78));
+        float ring1 = smoothstep(0.045, 0.0, abs(dist - fract(uTime * 0.30)));
+        float ring2 = smoothstep(0.04, 0.0, abs(dist - fract(uTime * 0.30 + 0.5)));
+        float staticRing = smoothstep(0.025, 0.0, abs(dist - 0.80));
 
-        float fadeEdge = smoothstep(1.0, 0.5, dist) * smoothstep(0.12, 0.3, dist);
-        float intensity = (staticRing * 0.35 + (ring1 + ring2) * (0.25 + uActivation * 1.1)) * fadeEdge;
+        float fadeEdge = smoothstep(1.0, 0.52, dist) * smoothstep(0.18, 0.36, dist);
+        float intensity = (staticRing * 0.24 + (ring1 + ring2) * (0.12 + uActivation * 0.95)) * fadeEdge;
 
         vec3 col = mix(uBaseColor, uActiveColor, uActivation);
-        gl_FragColor = vec4(col * 1.4, intensity * uOpacity * (0.35 + 0.65 * uActivation));
+        gl_FragColor = vec4(col * 1.15, intensity * uOpacity * (0.18 + 0.62 * uActivation));
       }
     `,
     transparent: true,
@@ -172,7 +196,7 @@ export function createLightBeamMaterial(): THREE.ShaderMaterial {
       uTime: { value: 0 },
       uActivation: { value: 0 },
       uOpacity: { value: 1 },
-      uColor: { value: new THREE.Color('#E6A154') },
+      uColor: { value: new THREE.Color('#E09545') },
     },
     vertexShader: `
       varying vec2 vUv;
@@ -197,13 +221,13 @@ export function createLightBeamMaterial(): THREE.ShaderMaterial {
       varying vec3 vViewPos;
 
       void main() {
-        float verticalFade = smoothstep(0.0, 0.14, vUv.y) * smoothstep(1.0, 0.1, vUv.y);
+        float verticalFade = smoothstep(0.0, 0.14, vUv.y) * smoothstep(1.0, 0.12, vUv.y);
         float viewDot = abs(dot(normalize(-vViewPos), vNormalView));
-        float softCore = pow(viewDot, 1.8);
-        float shimmer = 0.8 + 0.2 * sin(vUv.y * 24.0 - uTime * 4.5);
+        float softCore = pow(viewDot, 2.0);
+        float shimmer = 0.84 + 0.16 * sin(vUv.y * 20.0 - uTime * 4.0);
 
-        float alpha = verticalFade * softCore * shimmer * uActivation * uOpacity * 0.55;
-        gl_FragColor = vec4(uColor * 1.35, alpha);
+        float alpha = verticalFade * softCore * shimmer * uActivation * uOpacity * 0.42;
+        gl_FragColor = vec4(uColor * 1.25, alpha);
       }
     `,
     transparent: true,
@@ -237,7 +261,6 @@ export function createPlanetaryRingMaterial(): THREE.ShaderMaterial {
         float r = length(vLocalPos.xy);
         float t = clamp((r - 4.15) / 1.15, 0.0, 1.0);
         float edgeFade = smoothstep(0.0, 0.22, t) * smoothstep(1.0, 0.78, t);
-        // Delicate hairline orbital arc with subtle inner/outer division
         float hairline = smoothstep(0.06, 0.0, abs(t - 0.34)) * 0.7 +
                          smoothstep(0.04, 0.0, abs(t - 0.72)) * 0.45;
         float veil = edgeFade * 0.22;
@@ -257,8 +280,8 @@ export function createCosmicNebulaMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
       uOpacity: { value: 1.0 },
-      uDeepBlue: { value: new THREE.Color('#1B304D') },
-      uStarMist: { value: new THREE.Color('#355A8A') },
+      uDeepBlue: { value: new THREE.Color('#132238') },
+      uStarMist: { value: new THREE.Color('#274368') },
     },
     vertexShader: `
       varying vec2 vUv;
@@ -284,7 +307,7 @@ export function createCosmicNebulaMaterial(): THREE.ShaderMaterial {
                      smoothstep(0.0, 0.45, vUv.y) * smoothstep(1.0, 0.55, vUv.y);
 
         vec3 col = uDeepBlue * (r1 * wave * 0.95) + uStarMist * (r2 * 0.85);
-        float alpha = clamp((r1 * 0.36 * wave + r2 * 0.28) * mask * uOpacity, 0.0, 0.45);
+        float alpha = clamp((r1 * 0.24 * wave + r2 * 0.18) * mask * uOpacity, 0.0, 0.3);
         gl_FragColor = vec4(col, alpha);
       }
     `,
@@ -299,8 +322,8 @@ export function createHorizonSunMaterial(): THREE.ShaderMaterial {
     uniforms: {
       uIntensity: { value: 0 },
       uHorizonStreak: { value: 0 },
-      uCoreColor: { value: new THREE.Color('#FFF4DE') },
-      uCoronaColor: { value: new THREE.Color('#D98A3C') },
+      uCoreColor: { value: new THREE.Color('#FFF5E2') },
+      uCoronaColor: { value: new THREE.Color('#D17B34') },
     },
     vertexShader: `
       varying vec2 vUv;
@@ -319,15 +342,19 @@ export function createHorizonSunMaterial(): THREE.ShaderMaterial {
       void main() {
         vec2 delta = (vUv - 0.5) * 2.0;
         float d = length(delta);
-        float edgeFade = smoothstep(1.0, 0.24, d);
-        float core = smoothstep(0.24, 0.08, d);
-        float innerGlow = exp(-d * 3.4) * 1.05 * edgeFade;
-        float outerCorona = exp(-d * 1.45) * 0.68 * edgeFade;
+        float edgeFade = smoothstep(1.0, 0.22, d);
+        // Crisp tiny solar core surrounded by exponential Mie atmospheric scattering haze
+        float core = smoothstep(0.082, 0.015, d);
+        float innerGlow = exp(-d * 5.6) * 0.86 * edgeFade;
+        float midScatter = exp(-d * 2.55) * 0.44 * edgeFade;
+        float outerAtmosphere = exp(-d * 1.25) * 0.24 * edgeFade;
         float anamorphicStreak =
-          exp(-abs(delta.y) * 16.0) * exp(-abs(delta.x) * 2.2) * 0.72 * edgeFade * uHorizonStreak;
+          exp(-abs(delta.y) * 11.0) * exp(-abs(delta.x) * 1.35) * 0.30 * edgeFade * uHorizonStreak;
 
-        vec3 col = uCoreColor * (core + anamorphicStreak * 0.45) + uCoronaColor * (innerGlow + outerCorona + anamorphicStreak);
-        float alpha = clamp((core + innerGlow + outerCorona + anamorphicStreak) * uIntensity, 0.0, 1.0);
+        vec3 col =
+          uCoreColor * (core * 1.02 + innerGlow * 0.46) +
+          uCoronaColor * (innerGlow * 0.58 + midScatter + outerAtmosphere + anamorphicStreak);
+        float alpha = clamp((core + innerGlow + midScatter + outerAtmosphere + anamorphicStreak) * uIntensity, 0.0, 0.95);
         gl_FragColor = vec4(col, alpha);
       }
     `,
@@ -337,17 +364,24 @@ export function createHorizonSunMaterial(): THREE.ShaderMaterial {
   });
 }
 
+/**
+ * Unified Celestial & Atmospheric Sky Dome shader.
+ * Renders:
+ * - Ch 01-02: Deep obsidian-charcoal space with subtle midnight horizon depth (zero stretched wallpaper or nebula clutter).
+ * - Ch 03-05: Deep nocturnal slate zenith fading into atmospheric horizon mist + subtle solar azimuth scatter.
+ * - Ch 06: Sophisticated multi-band twilight-to-amber dawn horizon gradient synchronized with scene.fog.
+ */
 export function createDeepSpaceSkyboxMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
-      uMap: { value: null },
-      uOpacity: { value: 0.0 },
-      uExposure: { value: 1.04 },
-      uSkyColor: { value: new THREE.Color(0.003, 0.0038, 0.0058) },
-      uAtmoWash: { value: 0.0 },
-      uUvSpan: { value: new THREE.Vector2(2.64, 1.76) },
-      uUvOffset: { value: new THREE.Vector2(-0.015, -0.125) },
-      uDriftAngle: { value: 0.0 },
+      uZenithColor: { value: new THREE.Color('#020306') },
+      uMidSkyColor: { value: new THREE.Color('#050810') },
+      uHorizonColor: { value: new THREE.Color('#080E18') },
+      uSunDir: { value: new THREE.Vector3(0.3, 0.15, -0.9).normalize() },
+      uSunGlowColor: { value: new THREE.Color('#C77A3A') },
+      uSunGlowStrength: { value: 0.0 },
+      uHorizonBandHeight: { value: 0.28 },
+      uOpacity: { value: 1.0 },
     },
     vertexShader: `
       varying vec3 vRayDir;
@@ -357,32 +391,34 @@ export function createDeepSpaceSkyboxMaterial(): THREE.ShaderMaterial {
       }
     `,
     fragmentShader: `
-      uniform sampler2D uMap;
+      uniform vec3 uZenithColor;
+      uniform vec3 uMidSkyColor;
+      uniform vec3 uHorizonColor;
+      uniform vec3 uSunDir;
+      uniform vec3 uSunGlowColor;
+      uniform float uSunGlowStrength;
+      uniform float uHorizonBandHeight;
       uniform float uOpacity;
-      uniform float uExposure;
-      uniform vec3 uSkyColor;
-      uniform float uAtmoWash;
-      uniform vec2 uUvSpan;
-      uniform vec2 uUvOffset;
-      uniform float uDriftAngle;
 
       varying vec3 vRayDir;
 
       void main() {
         vec3 d = normalize(vRayDir);
-        float yaw = atan(d.x, -d.z) + uDriftAngle;
-        float pitch = asin(clamp(d.y, -1.0, 1.0));
+        float elev = clamp(d.y, -0.35, 1.0);
+        float horizonProx = clamp(1.0 - max(elev, 0.0) / max(0.08, uHorizonBandHeight), 0.0, 1.0);
 
-        // Conformal aspect-matched angular mapping (3:2 ratio) with hardware MirroredRepeatWrapping
-        vec2 uv = vec2(0.5, 0.5) + vec2(yaw, pitch) / uUvSpan + uUvOffset;
-        vec3 texLinear = texture2D(uMap, uv).rgb;
+        // Smooth 3-stop vertical sky gradient (zenith -> mid twilight -> horizon haze)
+        vec3 baseSky = mix(uMidSkyColor, uZenithColor, smoothstep(0.10, 0.65, max(elev, 0.0)));
+        vec3 skyGrad = mix(baseSky, uHorizonColor, pow(horizonProx, 1.85));
 
-        // Suppress dark JPEG shadow floor while preserving galactic dust & crisp star pinpoints
-        vec3 starSignal = max(texLinear - vec3(0.0014), vec3(0.0)) * uExposure;
-        // Soften skybox energy beneath Ch 02 cool atmospheric haze while keeping Ch 01 & Ch 03 crisp over sky floor
-        vec3 composite = uSkyColor + starSignal * (1.0 - uAtmoWash * 0.68);
-        vec3 finalColor = mix(uSkyColor, composite, uOpacity);
+        // Localized Mie solar atmospheric scattering anchored tightly along the sun horizon azimuth
+        float sunDot = clamp(dot(d, normalize(uSunDir)), 0.0, 1.0);
+        float horizonMask = 0.14 + 0.86 * pow(horizonProx, 1.6);
+        float wideScatter = pow(sunDot, 14.0) * horizonMask;
+        float tightScatter = pow(sunDot, 46.0) * (0.35 + 0.65 * horizonProx);
+        vec3 sunAtmo = uSunGlowColor * (wideScatter * 0.34 + tightScatter * 0.62) * uSunGlowStrength;
 
+        vec3 finalColor = (skyGrad + sunAtmo) * uOpacity;
         gl_FragColor = vec4(finalColor, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>

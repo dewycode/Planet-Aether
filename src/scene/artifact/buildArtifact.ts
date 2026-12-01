@@ -22,6 +22,7 @@ import {
   generateCrystalTextures,
   generateObsidianPillarTextures,
 } from './textures';
+import { generateParticleSprite } from '../textures';
 
 export interface ArtifactHandle {
   group: THREE.Group;
@@ -33,6 +34,7 @@ export interface ArtifactHandle {
   coreMaterial: THREE.MeshPhysicalMaterial;
   pylonMaterial: THREE.MeshStandardMaterial;
   cradleMaterial: THREE.MeshStandardMaterial;
+  daisMaterial: THREE.MeshStandardMaterial;
   gimbalMaterial: THREE.MeshStandardMaterial;
   pulseMaterial: THREE.ShaderMaterial;
   beamMaterial: THREE.ShaderMaterial;
@@ -174,13 +176,106 @@ export function buildArtifactGroup(maxAnisotropy = 4): ArtifactHandle {
     innerSparkMat,
   ];
 
-  // --- A. Low Grounded Basalt Basin Collar ---
+  // --- A. Grounded Organic Volcanic Basalt Plinth & Rooted Canyon Spires ---
+  const daisGroup = new THREE.Group();
+  daisGroup.name = 'artifact_plinth_dais';
+  group.add(daisGroup);
+
+  const daisMat = new THREE.MeshStandardMaterial({
+    bumpMap: pillarTex.bumpMap,
+    bumpScale: 0.08,
+    roughnessMap: pillarTex.roughnessMap,
+    color: new THREE.Color('#0A0E14'),
+    roughness: 0.96,
+    metalness: 0.03,
+    envMapIntensity: 0.02,
+    flatShading: false,
+    transparent: true,
+    opacity: 0,
+  });
+
+  // Soft radial contact shadow anchored directly onto the upper dais under the relic
+  const shadowCanvas = document.createElement('canvas');
+  shadowCanvas.width = 128;
+  shadowCanvas.height = 128;
+  const sCtx = shadowCanvas.getContext('2d')!;
+  const sGrad = sCtx.createRadialGradient(64, 64, 4, 64, 64, 64);
+  sGrad.addColorStop(0, 'rgba(2, 4, 7, 0.92)');
+  sGrad.addColorStop(0.45, 'rgba(3, 5, 9, 0.62)');
+  sGrad.addColorStop(0.82, 'rgba(4, 7, 12, 0.16)');
+  sGrad.addColorStop(1, 'rgba(0, 0, 0, 0.0)');
+  sCtx.fillStyle = sGrad;
+  sCtx.fillRect(0, 0, 128, 128);
+  const contactShadowTex = new THREE.CanvasTexture(shadowCanvas);
+  const contactShadowMat = new THREE.MeshBasicMaterial({
+    map: contactShadowTex,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+  });
+  disposables.push(daisMat, contactShadowTex, contactShadowMat);
+
+  const sculptBasaltMound = (
+    rTop: number,
+    rBot: number,
+    height: number,
+    seed: number,
+    sinkBottom = 0
+  ): THREE.BufferGeometry => {
+    const geo = new THREE.CylinderGeometry(rTop, rBot, height, 36, 5);
+    const pos = geo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const vx = pos.getX(i);
+      const vy = pos.getY(i);
+      const vz = pos.getZ(i);
+      const ang = Math.atan2(vz, vx);
+      const rad = Math.hypot(vx, vz);
+      if (rad > 0.01) {
+        const ripple =
+          0.06 * Math.sin(ang * 5.0 + seed) +
+          0.04 * Math.cos(ang * 9.0 - seed * 1.4) +
+          0.02 * Math.sin(vy * 6.0 + ang * 3.0);
+        const factor = 1 + ripple;
+        pos.setX(i, vx * factor);
+        pos.setZ(i, vz * factor);
+        if (vy > 0) {
+          pos.setY(i, vy + Math.sin(ang * 4.0 + seed) * 0.02);
+        } else if (sinkBottom > 0) {
+          pos.setY(i, vy - sinkBottom);
+        }
+      }
+    }
+    geo.computeVertexNormals();
+    return geo;
+  };
+
+  const daisTier1Geo = sculptBasaltMound(2.15, 3.25, 0.24, 1.2, 0.20);
+  daisTier1Geo.translate(0, 0.02, 0);
+  const daisTier1 = new THREE.Mesh(daisTier1Geo, daisMat);
+  daisTier1.receiveShadow = true;
+  daisTier1.castShadow = true;
+  daisGroup.add(daisTier1);
+
+  const daisTier2Geo = sculptBasaltMound(1.42, 2.02, 0.18, 3.7, 0.08);
+  daisTier2Geo.translate(0, 0.18, 0);
+  const daisTier2 = new THREE.Mesh(daisTier2Geo, daisMat);
+  daisTier2.receiveShadow = true;
+  daisTier2.castShadow = true;
+  daisGroup.add(daisTier2);
+
+  const contactGeo = new THREE.PlaneGeometry(4.8, 4.8);
+  contactGeo.rotateX(-Math.PI / 2);
+  const contactDisc = new THREE.Mesh(contactGeo, contactShadowMat);
+  contactDisc.position.set(0, 0.40, 0);
+  daisGroup.add(contactDisc);
+
+  // Procedural basin collar (kept inside proceduralRoot)
   const basinGeo = new THREE.CylinderGeometry(3.1, 3.55, 0.2, 12);
   basinGeo.translate(0, 0.1, 0);
   const basinMesh = new THREE.Mesh(basinGeo, cradleMaterial);
   basinMesh.receiveShadow = true;
   proceduralRoot.add(basinMesh);
-  disposables.push(basinGeo);
+  disposables.push(daisTier1Geo, daisTier2Geo, contactGeo, basinGeo);
 
   // --- B. Three Massive Fractured Vertically Elongated Obsidian Pillars ---
   const pillarsGroup = new THREE.Group();
@@ -372,6 +467,35 @@ export function buildArtifactGroup(maxAnisotropy = 4): ArtifactHandle {
   group.add(colliderMesh);
   disposables.push(colliderGeo, colliderMat);
 
+  // --- F2. Restrained Internal Warm Harmonic Core for external alienartifact.glb ---
+  const extCoreGroup = new THREE.Group();
+  extCoreGroup.name = 'artifact_external_inner_core';
+  const extCoreGeo = createFacetedCrystalGeometry(1.18, 0.19);
+  const extCoreMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color('#E3923E'),
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const glowSpriteTex = generateParticleSprite();
+  const extCoreOrbMat = new THREE.SpriteMaterial({
+    map: glowSpriteTex,
+    color: new THREE.Color('#F29E44'),
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const extCoreMesh = new THREE.Mesh(extCoreGeo, extCoreMat);
+  const extCoreSprite = new THREE.Sprite(extCoreOrbMat);
+  extCoreSprite.scale.set(1.5, 1.5, 1.5);
+  extCoreGroup.add(extCoreMesh, extCoreSprite);
+  extCoreGroup.position.set(0, 3.05, 0);
+  extCoreGroup.visible = false;
+  externalRoot.add(extCoreGroup);
+  disposables.push(extCoreGeo, extCoreMat, glowSpriteTex, extCoreOrbMat);
+
   // --- G. External GLB State (when artifact.glb is provided) ---
   let externalActive = false;
   let externalBindings: OpacityBinding[] = [];
@@ -387,6 +511,8 @@ export function buildArtifactGroup(maxAnisotropy = 4): ArtifactHandle {
 
     externalRoot.clear();
     externalRoot.add(record.scene);
+    externalRoot.add(extCoreGroup);
+    extCoreGroup.visible = true;
     externalRoot.visible = true;
     proceduralRoot.visible = false;
     externalActive = true;
@@ -423,13 +549,11 @@ export function buildArtifactGroup(maxAnisotropy = 4): ArtifactHandle {
           if (!m || seenVisited.has(m)) continue;
           seenVisited.add(m);
           const std = m as THREE.MeshStandardMaterial;
-          // Calibrate overly matte scanned/generated GLB materials so directional key & rim lights
-          // cleanly separate basalt/metallic bevels against the nocturnal canyon
           if (typeof std.roughness === 'number') {
-            std.roughness = Math.min(std.roughness, 0.68);
+            std.roughness = Math.min(std.roughness, 0.72);
           }
           if (typeof std.metalness === 'number') {
-            std.metalness = Math.max(std.metalness, 0.16);
+            std.metalness = Math.max(std.metalness, 0.14);
           }
           if ('envMapIntensity' in std) {
             std.envMapIntensity = config.envMapIntensity;
@@ -444,13 +568,15 @@ export function buildArtifactGroup(maxAnisotropy = 4): ArtifactHandle {
       }
     });
 
-    // Align pointLight slightly forward of center so warm amber light sculpts front facets & collider wraps cleanly
+    // Position restrained warm interior crystal & core point light inside the central ring opening
     if (record.bounds && !record.bounds.isEmpty()) {
       const boxCenter = new THREE.Vector3();
       const boxSize = new THREE.Vector3();
       record.bounds.getCenter(boxCenter);
       record.bounds.getSize(boxSize);
-      pointLight.position.set(boxCenter.x, boxCenter.y + 0.15, boxCenter.z + 1.15);
+      const innerY = Math.max(2.3, boxCenter.y - boxSize.y * 0.03);
+      extCoreGroup.position.set(boxCenter.x, innerY, boxCenter.z);
+      pointLight.position.set(boxCenter.x, innerY, boxCenter.z + 0.55);
       colliderMesh.position.copy(boxCenter);
       const radius = Math.max(1.8, Math.max(boxSize.x, boxSize.y, boxSize.z) * 0.48);
       colliderMesh.scale.setScalar(radius / 2.35);
@@ -463,8 +589,25 @@ export function buildArtifactGroup(maxAnisotropy = 4): ArtifactHandle {
     opacity: number,
     gimbalSpeed: number
   ) => {
+    const needsTransparent = opacity < 0.995;
+    daisMat.opacity = opacity;
+    contactShadowMat.opacity = opacity * 0.92;
+    if (daisMat.transparent !== needsTransparent) {
+      daisMat.transparent = needsTransparent;
+      daisMat.depthWrite = !needsTransparent;
+      daisMat.needsUpdate = true;
+    }
+
     if (externalActive) {
       applyOpacityBindings(externalBindings, opacity);
+
+      // Subtle restrained interior amber core resonance centered inside the alienartifact.glb ring
+      const pulse = 0.85 + 0.15 * Math.sin(elapsed * 2.1);
+      extCoreMat.opacity = opacity * (0.28 + energyBoost * 0.54) * pulse;
+      extCoreOrbMat.opacity = opacity * (0.14 + energyBoost * 0.36) * pulse;
+      extCoreGroup.rotation.y = elapsed * (0.45 + energyBoost * 0.9);
+      const coreScale = 0.88 + energyBoost * 0.28;
+      extCoreGroup.scale.setScalar(coreScale);
 
       // Boost any emissive seams/crystals on the external GLB when activated
       for (let i = 0; i < externalEmissiveMats.length; i++) {
@@ -472,8 +615,6 @@ export function buildArtifactGroup(maxAnisotropy = 4): ArtifactHandle {
         em.mat.emissiveIntensity = em.baseIntensity * (0.65 + energyBoost * 1.45);
       }
 
-      // If separate rings/core meshes exist inside the GLB, animate them independently;
-      // otherwise gently float & subtly breathe the unified relic without distorting its silhouette.
       if (externalRingParts.length > 0 || externalCoreParts.length > 0) {
         for (let i = 0; i < externalRingParts.length; i++) {
           const ring = externalRingParts[i];
@@ -487,9 +628,9 @@ export function buildArtifactGroup(maxAnisotropy = 4): ArtifactHandle {
           core.obj.position.y = core.baseY + Math.sin(elapsed * 1.35) * 0.05;
         }
       } else {
-        externalRoot.position.y = Math.sin(elapsed * 1.15) * (0.04 + energyBoost * 0.05);
-        externalRoot.rotation.y = Math.sin(elapsed * 0.32) * (0.04 + energyBoost * 0.06);
-        externalRoot.rotation.z = Math.sin(elapsed * 0.45) * 0.015;
+        externalRoot.position.y = Math.sin(elapsed * 1.15) * (0.025 + energyBoost * 0.035);
+        externalRoot.rotation.y = Math.sin(elapsed * 0.32) * (0.035 + energyBoost * 0.05);
+        externalRoot.rotation.z = Math.sin(elapsed * 0.45) * 0.012;
       }
       return;
     }
@@ -525,6 +666,7 @@ export function buildArtifactGroup(maxAnisotropy = 4): ArtifactHandle {
     coreMaterial,
     pylonMaterial,
     cradleMaterial,
+    daisMaterial: daisMat,
     gimbalMaterial,
     pulseMaterial,
     beamMaterial,

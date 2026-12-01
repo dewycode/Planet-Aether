@@ -37,7 +37,7 @@ export function ChapterNav({
   return (
     <>
       {/* Minimalist Editorial Top Bar */}
-      <header className="pointer-events-none fixed inset-x-0 top-0 z-30 bg-gradient-to-b from-[#090B10]/90 via-[#090B10]/55 to-transparent">
+      <header className="pointer-events-none fixed inset-x-0 top-0 z-30 bg-[#090B10]/95 backdrop-blur-sm md:bg-transparent md:backdrop-blur-none md:bg-gradient-to-b md:from-[#090B10]/92 md:via-[#090B10]/65 md:to-transparent">
         <div className="flex items-center justify-between gap-6 border-b border-[#D8DCE3]/[0.08] px-5 py-3.5 md:px-10 md:py-5">
           {/* Zone 1: Brand Wordmark */}
           <a
